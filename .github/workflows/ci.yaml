@@ -179,7 +179,7 @@ jobs:
       matrix:
         # Ids from scripts/opencode-host-pins.json (tests/host-contract-pins.test.ts
         # keeps the two in step).
-        pin: [v1-floor, v1-current, v2]
+        pin: [v1-floor, v1-current, v2-floor, v2-current]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
