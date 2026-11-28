@@ -1,5 +1,5 @@
 {
-  "$comment": "OpenCode host versions the CI host-contract matrix runs against. v1-floor must match the @opencode-ai/plugin peer floor in package.json. Consumed by tests/host-contract/run-host.sh and the host-contract job in .github/workflows/ci.yaml.",
+  "$comment": "OpenCode host versions the CI host-contract matrix runs against. Each -floor pin must equal its host plugin peer floor in package.json (v1-floor: @opencode-ai/plugin, v2-floor: @opencode/plugin); each -current pin must equal the matching devDependency. Renovate bumps only the -current pins (customManagers in .github/renovate.json5, which matches on the id suffix), together with their devDependency. opentuiPeer records the @opentui peer ranges the pinned V2 host package declares, so tests/host-contract-pins.test.ts can check the @opentui dev pin against every supported V2 host without the network. Consumed by tests/host-contract/run-host.sh and the host-contract job in .github/workflows/ci.yaml.",
   "pins": [
     {
       "id": "v1-floor",
@@ -14,10 +14,24 @@
       "version": "1.19.6"
     },
     {
-      "id": "v2",
+      "id": "v2-floor",
       "host": "v2",
       "package": "@opencode/cli",
-      "version": "2.3.2"
+      "version": "2.3.2",
+      "opentuiPeer": {
+        "@opentui/core": ">=0.8.4",
+        "@opentui/solid": ">=0.8.4"
+      }
+    },
+    {
+      "id": "v2-current",
+      "host": "v2",
+      "package": "@opencode/cli",
+      "version": "2.4.2",
+      "opentuiPeer": {
+        "@opentui/core": ">=0.8.0",
+        "@opentui/solid": ">=0.8.0"
+      }
     }
   ]
 }

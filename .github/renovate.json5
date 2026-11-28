@@ -2,6 +2,22 @@
   $schema: 'https://docs.renovatebot.com/renovate-schema.json',
   description: ['Use the config preset for the @fro.bot/systematic repository'],
   extends: ['github>marcusrbrown/renovate-config#5.2.17'],
+  customManagers: [
+    {
+      description: [
+        'Update the -current host pins in scripts/opencode-host-pins.json (the versions the CI host-contract matrix installs).',
+        'Matches by id suffix, so the -floor pins are never bumped: they must stay equal to the peer floors in package.json (tests/host-contract-pins.test.ts checks this, and that this regex matches exactly the -current pins).',
+        'Pin entries must keep the key order id, host, package, version.',
+      ],
+      customType: 'regex',
+      datasourceTemplate: 'npm',
+      managerFilePatterns: ['/^scripts\\/opencode-host-pins\\.json$/'],
+      matchStrings: [
+        '"id": "[^"]+-current",\\s*"host": "[^"]+",\\s*"package": "(?<depName>[^"]+)",\\s*"version": "(?<currentValue>[^"]+)"',
+      ],
+      versioningTemplate: 'npm',
+    },
+  ],
   packageRules: [
     {
       description: 'Only allow LTS versions of @types/node (even major versions)',
@@ -20,12 +36,31 @@
     },
     {
       description: [
-        'Hold @opentui/* at the OpenTUI version bundled by the pinned OpenCode 2.x host (the v2 pin in scripts/opencode-host-pins.json).',
-        'Both hosts load their own OpenTUI copy at runtime, so this dev pin only types and tests the TUI. It must stay the lowest version that meets both hosts\' peer ranges, which is the V2 host\'s (@opencode/plugin 2.3.2 peers @opentui >=0.8.4).',
-        'Raise allowedVersions, the devDependencies and the @opentui/core override together when the v2 host pin moves to a newer OpenTUI.',
+        'Hold @opentui/* at the version both supported V2 hosts accept.',
+        'Both hosts load their own OpenTUI copy at runtime, so this dev pin only types and tests the TUI. It only has to satisfy the @opentui peer range of every V2 host in scripts/opencode-host-pins.json (v2-floor @opencode/plugin 2.3.2 peers >=0.8.4; 2.4.1 and later peer >=0.8.0), so it stays at 0.8.4. The test in tests/host-contract-pins.test.ts checks that.',
+        'To raise it, move allowedVersions, the devDependencies and the @opentui/core override together, and only after the V2 floor pin accepts the new version.',
       ],
       matchPackageNames: ['@opentui/core', '@opentui/solid'],
       allowedVersions: '<=0.8.4',
+    },
+    {
+      description: [
+        'Move the OpenCode 2.x host with its type-only package: the @opencode/plugin devDependency and the @opencode/cli -current host pin land in one PR, separate from the all-minor-patch group.',
+        'Placed after the preset rules so this groupName and groupSlug win over group:allNonMajor (groupSlug all-minor-patch).',
+      ],
+      matchPackageNames: ['@opencode/plugin', '@opencode/cli'],
+      groupName: 'OpenCode 2.x host',
+      groupSlug: 'opencode-v2-host',
+      semanticCommitType: 'build',
+    },
+    {
+      description: [
+        'Move the OpenCode 1.x host with its type-only package: the @opencode-ai/plugin devDependency, the opencode-ai -current host pin and mise.toml land in one PR, separate from the all-minor-patch group.',
+      ],
+      matchPackageNames: ['@opencode-ai/plugin', 'opencode-ai'],
+      groupName: 'OpenCode 1.x host',
+      groupSlug: 'opencode-v1-host',
+      semanticCommitType: 'build',
     },
   ],
   postUpgradeTasks: {
