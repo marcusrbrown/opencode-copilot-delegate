@@ -57,7 +57,8 @@
       description: [
         'Move the OpenCode 1.x host with its type-only package: the @opencode-ai/plugin devDependency, the opencode-ai -current host pin and mise.toml land in one PR, separate from the all-minor-patch group.',
       ],
-      matchPackageNames: ['@opencode-ai/plugin', 'opencode-ai'],
+      // mise's npm backend reports the tool as `npm:opencode-ai`.
+      matchPackageNames: ['@opencode-ai/plugin', 'opencode-ai', 'npm:opencode-ai'],
       groupName: 'OpenCode 1.x host',
       groupSlug: 'opencode-v1-host',
       semanticCommitType: 'build',
