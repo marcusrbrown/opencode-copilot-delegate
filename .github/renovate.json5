@@ -65,7 +65,10 @@
     },
   ],
   postUpgradeTasks: {
-    commands: ['bun install', 'bun run fix', 'bun run build'],
+    // `postupgrade` runs `biome migrate --write` before the fix, so a Biome bump
+    // also moves biome.json `$schema` (the self-hosted allowedCommands list
+    // permits `bun run postupgrade`, not `biome migrate` itself).
+    commands: ['bun install', 'bun run postupgrade', 'bun run build'],
     executionMode: 'branch',
   },
 }
