@@ -753,7 +753,9 @@ jobs:
             logins=$(printf '%s' "$commits_json" |
               jq -r '.[] | (.author.login // ""), (.committer.login // "")' |
               tr '[:upper:]' '[:lower:]') || return 1
-            if printf '%s\n' "$logins" | grep -qx 'fro-bot'; then
+            # A here-string, not `printf | grep -q`: under pipefail a SIGPIPE on
+            # printf after grep matches would make the test false and allow.
+            if grep -qx 'fro-bot' <<<"$logins"; then
               return 1
             fi
           }
