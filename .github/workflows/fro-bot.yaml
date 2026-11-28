@@ -225,7 +225,10 @@ env:
        If none exists, read legacy issue #26 ("Daily Autohealing Report") and
        treat its top dated `## Update —` section as the prior report.
     2. Carry forward every unresolved finding, Agent Note, and Needs Human
-       Attention item. Start today's body with `Previous report: #N`.
+       Attention item, except items covered by ACCEPTED RISKS (category 2)
+       that still match their baseline: drop those from Agent Notes and Needs
+       Human Attention, and do not count them. Start today's body with
+       `Previous report: #N`.
     3. Mark findings new since the prior report `★` and resolved ones `✅`.
        A finding unresolved in 3 consecutive reports moves to Needs Human
        Attention with its consecutive-run count and one recommended decision.
@@ -341,21 +344,33 @@ env:
          escalation unless a fix becomes available or it reaches a shipped
          artifact.
        - Never push to a Renovate/Dependabot security PR (BRANCH OWNERSHIP).
-       - ACCEPTED RISKS (Marcus accepted these on 2026-11-28; all are
-         DEV-ONLY: `toml`/`effect` via the host-supplied optional peers
-         `@opencode-ai/plugin` and `@opencode/plugin`, `glob`/`minimatch` via dev
-         tooling): GHSA-h895-cgqg-jf52, GHSA-4qx8-w7c3-pj3p,
-         GHSA-9j65-hcg3-gc64, GHSA-9qmh-m7c6-f92p, GHSA-chp3-j5qr-2vfr,
-         GHSA-3g3m-2fjr-6pw4, GHSA-g3hv-75wg-m249. Also accepted: the OpenSSF
-         Scorecard code-scanning rows (VulnerabilitiesID, SASTID, FuzzingID,
-         CodeReviewID, CIIBestPracticesID), which are posture scores, not
-         source findings. List these in one line of the Security section as
-         "accepted (N)" and leave them out of Needs Human Attention, Agent
-         Notes and CONTINUITY counts. Escalate one again only if CHECK MAIN
-         FIRST shows it reaching a SHIPPED artifact (`dependencies`, `dist/`,
-         or `npm pack --dry-run`), a fixed version appears for a high or
-         critical one, or its severity rises. Any advisory not on this list is
-         handled by the rules above.
+       - ACCEPTED RISKS. Marcus accepted these on 2026-11-28 against the
+         baseline below. Every one is DEV-ONLY: fixed versions exist upstream,
+         but the vulnerable copies are pinned transitively by the
+         host-supplied optional peers (`@opencode-ai/plugin`,
+         `@opencode/plugin`, via `effect`) or by dev tooling, and none is
+         reachable from `dependencies`, `dist/` or `npm pack --dry-run`.
+         | GHSA | Package | Severity | Installed | Fixed in |
+         | GHSA-h895-cgqg-jf52 | toml | high | 4.3.0 | 5.0.1 |
+         | GHSA-4qx8-w7c3-pj3p | toml | high | 4.3.0 | 5.0.1 |
+         | GHSA-9j65-hcg3-gc64 | toml | high | 4.3.0 | 5.0.1 |
+         | GHSA-9qmh-m7c6-f92p | toml | high | 4.3.0 | 5.0.1 |
+         | GHSA-chp3-j5qr-2vfr | effect | moderate | 4.0.0-beta.83, 4.1.0 | 4.0.0-beta.103 |
+         | GHSA-3g3m-2fjr-6pw4 | glob | moderate | 9.3.5, 10.5.0, 13.0.5, 14.0.4 | 14.0.2 |
+         | GHSA-g3hv-75wg-m249 | minimatch | moderate | 8.0.7, 9.0.9, 10.2.5, 11.0.5 | 11.0.1 |
+         Scorecard posture rows accepted at these scores: CIIBestPracticesID 0,
+         CodeReviewID 5, FuzzingID 0, SASTID 9, VulnerabilitiesID 3 (alert #3
+         dismissed).
+         Each run, compare against this baseline. An item that still matches
+         goes in one Security line, "accepted (N): unchanged from baseline",
+         with no Agent Note, Needs Human Attention entry or CONTINUITY count.
+         Remove an item from the accepted set and triage it with the rules
+         above when any of these holds: CHECK MAIN FIRST shows it reaching a
+         SHIPPED artifact; its severity is above the baseline; a new
+         vulnerable package path or version appears that is not in the table;
+         a Scorecard score is below its baseline or a new Scorecard rule
+         appears; or you cannot verify the comparison. Any advisory not in
+         the table is handled by the rules above.
        If alert data is unavailable to the token, write "security alerts
        unavailable" and continue with `bun audit`. Secret scanning alerts are
        not visible to this token by design; do not query or report them.
