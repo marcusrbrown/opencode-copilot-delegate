@@ -36,6 +36,8 @@ bun run lint      # biome check .
 bun run build     # Bundle + declaration emit
 ```
 
+Run `bun run fix` (`biome check . --write`) to apply Biome's formatting and safe lint fixes before `bun run lint`.
+
 ## Module Boundaries
 
 | Module           | Owns                                                               | Must Not                                     |
