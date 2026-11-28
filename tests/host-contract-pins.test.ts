@@ -164,47 +164,83 @@ describe('Renovate keeps the current host pins in step', () => {
   })
 })
 
+const OPENTUI = ['@opentui/core', '@opentui/solid'] as const
+
+// Every reason a dev pin fails a host's @opentui peer ranges. A missing range
+// is a failure, never "unrestricted".
+const opentuiViolations = (
+  devPins: Record<string, string | undefined>,
+  hosts: { id: string; ranges: Record<string, string> | undefined }[],
+) =>
+  hosts.flatMap(({ id, ranges }) =>
+    OPENTUI.flatMap((name) => {
+      const devPin = devPins[name]
+      const range = ranges?.[name]
+      if (!devPin) return [`${name}: no dev pin`]
+      if (!range) return [`${name}: ${id} records no peer range`]
+      return Bun.semver.satisfies(devPin, range)
+        ? []
+        : [`${name}@${devPin} vs ${id} peer "${range}"`]
+    }),
+  )
+
 describe('OpenTUI dev pin satisfies every supported V2 host', () => {
   // The @opentui dev pin only types and tests the TUI (both hosts load their
   // own copy at runtime), so it only has to satisfy the @opentui peer range of
   // every V2 host we support. The floor moved down in @opencode/plugin 2.4.1
   // (2.3.2 and 2.4.0 peer >=0.8.4 and >=0.9.4; 2.4.1 and later >=0.8.0), so
-  // the pin no longer has to equal it. Renovate's allowedVersions cap and the
-  // @opentui/core override still move with the pin (.github/renovate.json5).
-  const v2Pins = pinsFile.pins.filter((candidate) => candidate.host === 'v2')
+  // the pin no longer has to equal it. The v2-floor pin never moves, so its
+  // ranges are recorded in the pins file; the current host's ranges are read
+  // from the installed @opencode/plugin, so a Renovate bump that keeps a
+  // compatible range passes without editing the pins file. Renovate's
+  // allowedVersions cap and the @opentui/core override still move with the
+  // pin (.github/renovate.json5).
+  const hosts = [
+    { id: 'v2-floor', ranges: pin('v2-floor').opentuiPeer },
+    { id: 'v2-current (installed)', ranges: v2Peers },
+  ]
 
-  test('every V2 pin records the @opentui peer ranges of its host', () => {
-    for (const candidate of v2Pins) {
-      expect(candidate.opentuiPeer).toBeDefined()
+  test('only the v2-floor pin records @opentui ranges', () => {
+    expect(pin('v2-floor').opentuiPeer).toBeDefined()
+    expect(pin('v2-current').opentuiPeer).toBeUndefined()
+  })
+
+  test('the dev pins satisfy the v2-floor and installed V2 host ranges', () => {
+    expect(opentuiViolations(pkgFull.devDependencies, hosts)).toEqual([])
+  })
+
+  test('the check fails a pin outside a range and a missing range', () => {
+    const devPins = { '@opentui/core': '0.8.4', '@opentui/solid': '0.8.4' }
+    const compatibleBump = {
+      '@opentui/core': '>=0.8.0',
+      '@opentui/solid': '>=0.8.0',
     }
+    expect(
+      opentuiViolations(devPins, [{ id: 'next', ranges: compatibleBump }]),
+    ).toEqual([])
+    expect(
+      opentuiViolations(devPins, [
+        {
+          id: 'next',
+          ranges: { ...compatibleBump, '@opentui/core': '>=0.9.0' },
+        },
+      ]),
+    ).toEqual(['@opentui/core@0.8.4 vs next peer ">=0.9.0"'])
+    expect(
+      opentuiViolations(devPins, [
+        { id: 'next', ranges: { '@opentui/core': '>=0.8.0' } },
+      ]),
+    ).toEqual(['@opentui/solid: next records no peer range'])
   })
 
-  test('the installed V2 dev host matches the ranges its pin records', () => {
-    const recorded = pin('v2-current').opentuiPeer
-    expect({
-      '@opentui/core': v2Peers['@opentui/core'],
-      '@opentui/solid': v2Peers['@opentui/solid'],
-    }).toEqual(recorded)
+  test.each(OPENTUI)('%s dev pin equals the Renovate cap', (name) => {
+    const devPin = pkgFull.devDependencies[name]
+    expect(devPin).toMatch(/^\d+\.\d+\.\d+$/)
+    const rule = renovate.packageRules.find((r) =>
+      r.matchPackageNames?.includes(name),
+    )
+    expect(rule?.allowedVersions).toBe(`<=${devPin}`)
   })
-
-  test.each(['@opentui/core', '@opentui/solid'])(
-    '%s dev pin satisfies each V2 host peer range and equals the Renovate cap',
-    (name) => {
-      const devPin = pkgFull.devDependencies[name]
-      expect(devPin).toMatch(/^\d+\.\d+\.\d+$/)
-      for (const candidate of v2Pins) {
-        const range = candidate.opentuiPeer?.[name] ?? ''
-        expect(
-          Bun.semver.satisfies(devPin, range),
-          `${name}@${devPin} vs ${candidate.id} peer "${range}"`,
-        ).toBe(true)
-      }
-      const rule = renovate.packageRules.find((r) =>
-        r.matchPackageNames?.includes(name),
-      )
-      expect(rule?.allowedVersions).toBe(`<=${devPin}`)
-    },
-  )
 
   test('the @opentui/core override matches the dev pin', () => {
     expect(pkgFull.overrides['@opentui/core']).toBe(
