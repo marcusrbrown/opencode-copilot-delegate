@@ -225,7 +225,10 @@ env:
        If none exists, read legacy issue #26 ("Daily Autohealing Report") and
        treat its top dated `## Update —` section as the prior report.
     2. Carry forward every unresolved finding, Agent Note, and Needs Human
-       Attention item. Start today's body with `Previous report: #N`.
+       Attention item, except items covered by ACCEPTED RISKS (category 2)
+       that still match their baseline: drop those from Agent Notes and Needs
+       Human Attention, and do not count them. Start today's body with
+       `Previous report: #N`.
     3. Mark findings new since the prior report `★` and resolved ones `✅`.
        A finding unresolved in 3 consecutive reports moves to Needs Human
        Attention with its consecutive-run count and one recommended decision.
@@ -341,6 +344,41 @@ env:
          escalation unless a fix becomes available or it reaches a shipped
          artifact.
        - Never push to a Renovate/Dependabot security PR (BRANCH OWNERSHIP).
+       - ACCEPTED RISKS. Marcus accepted these on 2026-11-28 against the
+         baseline below (taken on `main` 7a8b4b7). Every one is DEV-ONLY:
+         fixed versions exist upstream, but the vulnerable copies are pinned
+         transitively, and none is reachable from `dependencies`, `dist/` or
+         `npm pack --dry-run`. "Accepted roots" are the top-level
+         `devDependencies` (or optional peers) each copy is reached through,
+         from `bun why <pkg>`; a host bump that changes the installed version
+         under the same roots is not a new path.
+         | GHSA | Package | Severity | Fixed in | Accepted roots (installed at acceptance) |
+         | GHSA-h895-cgqg-jf52, GHSA-4qx8-w7c3-pj3p, GHSA-9j65-hcg3-gc64, GHSA-9qmh-m7c6-f92p | toml | high | 5.0.1 | `@opencode-ai/plugin` and `@opencode/plugin`, both via `effect` (toml 4.3.0) |
+         | GHSA-chp3-j5qr-2vfr | effect | moderate | 4.0.0-beta.103 | `@opencode-ai/plugin` (effect 4.0.0-beta.83); `@opencode/plugin` via `@opencode/client` and `@opencode/ai` (4.0.0-beta.83, 4.1.0) |
+         | GHSA-3g3m-2fjr-6pw4 | glob | moderate | 14.0.2 | `rimraf` (14.0.4); `@opencode/plugin` via `@opencode/util` and `@npmcli/*` (13.0.5) and via `@opencode/ai` > `google-auth-library` > `gaxios` > `rimraf@5` (10.5.0); `@opentui/solid` via `babel-plugin-module-resolver` (9.3.5) |
+         | GHSA-g3hv-75wg-m249 | minimatch | moderate | 11.0.1 | `@opencode/plugin` via `@opencode/util`, `@npmcli/*`, `cacache`, `pacote`, `tuf-js` (10.2.5, 11.0.5, 8.0.7) and via `gaxios` > `rimraf@5` > `glob@10` (9.0.9); `@opentui/solid` via `babel-plugin-module-resolver` > `glob@9` (8.0.7) |
+         Scorecard posture rows accepted at these scores: CIIBestPracticesID 0,
+         CodeReviewID 5, FuzzingID 0, SASTID 9, VulnerabilitiesID 3 (alert #3
+         dismissed).
+         Each run, compare against this baseline. An item that still matches
+         goes in one Security line, "accepted (N): unchanged from baseline",
+         with no Agent Note, Needs Human Attention entry or CONTINUITY count.
+         Remove an item from the accepted set and triage it with the rules
+         above when any of these holds:
+         - CHECK MAIN FIRST shows it reaching a SHIPPED artifact.
+         - Its severity is above the baseline.
+         - A vulnerable copy is reached through a top-level dependency that is
+           not among its accepted roots.
+         - The fix became usable through an accepted root: that root's
+           latest release, or an `overrides` entry the root's range already
+           allows, would install a fixed version. Report that as an available
+           fix, not as accepted.
+         - You cannot verify the comparison.
+         For Scorecard: a score below its baseline, a new rule, or a new or
+         reopened alert under an accepted rule is a new row in the Security
+         table with its alert number and score, and follows CONTINUITY like any
+         other finding. Any advisory not in the table is handled by the rules
+         above.
        If alert data is unavailable to the token, write "security alerts
        unavailable" and continue with `bun audit`. Secret scanning alerts are
        not visible to this token by design; do not query or report them.
