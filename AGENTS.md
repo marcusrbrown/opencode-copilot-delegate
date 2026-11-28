@@ -119,7 +119,7 @@ Run `bun run lint` to check, `bun run fix` to auto-fix.
 - No mocking libraries — use plain functions and temp dirs
 - Tests must be deterministic: no wall-clock timing assertions, use injected timestamps
 - Process-wide state lives on `globalThis` (process core, hook guards, registry), so tests that touch it reset it in both `beforeEach` and `afterEach`; bun's file order differs between machines
-- Gates: `bun run test:unit` and `bun run test:tui` both run in CI. The `Host contract matrix` CI check (`tests/host-contract/run-host.sh <pin>`, pins in `scripts/opencode-host-pins.json`) installs the packed plugin next to each real host (V1 floor, V1 current, V2) and needs no model; run it locally for host-contract changes
+- Gates: `bun run test:unit` and `bun run test:tui` both run in CI. The `Host contract matrix` CI check (`tests/host-contract/run-host.sh <pin>`, pins in `scripts/opencode-host-pins.json`) installs the packed plugin next to each real host (V1 floor, V1 current, V2 floor, V2 current) and needs no model; run it locally for host-contract changes
 
 ### Commits
 
