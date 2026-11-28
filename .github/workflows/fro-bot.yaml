@@ -341,6 +341,21 @@ env:
          escalation unless a fix becomes available or it reaches a shipped
          artifact.
        - Never push to a Renovate/Dependabot security PR (BRANCH OWNERSHIP).
+       - ACCEPTED RISKS (Marcus accepted these on 2026-11-28; all are
+         DEV-ONLY: `toml`/`effect` via the host-supplied optional peers
+         `@opencode-ai/plugin` and `@opencode/plugin`, `glob`/`minimatch` via dev
+         tooling): GHSA-h895-cgqg-jf52, GHSA-4qx8-w7c3-pj3p,
+         GHSA-9j65-hcg3-gc64, GHSA-9qmh-m7c6-f92p, GHSA-chp3-j5qr-2vfr,
+         GHSA-3g3m-2fjr-6pw4, GHSA-g3hv-75wg-m249. Also accepted: the OpenSSF
+         Scorecard code-scanning rows (VulnerabilitiesID, SASTID, FuzzingID,
+         CodeReviewID, CIIBestPracticesID), which are posture scores, not
+         source findings. List these in one line of the Security section as
+         "accepted (N)" and leave them out of Needs Human Attention, Agent
+         Notes and CONTINUITY counts. Escalate one again only if CHECK MAIN
+         FIRST shows it reaching a SHIPPED artifact (`dependencies`, `dist/`,
+         or `npm pack --dry-run`), a fixed version appears for a high or
+         critical one, or its severity rises. Any advisory not on this list is
+         handled by the rules above.
        If alert data is unavailable to the token, write "security alerts
        unavailable" and continue with `bun audit`. Secret scanning alerts are
        not visible to this token by design; do not query or report them.
