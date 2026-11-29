@@ -201,7 +201,9 @@ Copilot CLI 1.0.117 `copilot --help` and `copilot help billing|limits|monitoring
 - **One active task per session:** while a task on a Copilot session is running or finalizing, `copilot_resume` of that session returns a structured error. The process keeps one writer per session, so reports for a session arrive in order.
 - **Resume cost uses a per-session watermark and sequence:** per Copilot session ID, the process keeps a watermark (the highest cumulative credits it has counted), the last report, and a flag saying whether the sequence is clean. That flag is false after a run with no report, or after a partial report.
   - **Total:** a new report adds `max(0, report - watermark)` to the running total and raises the watermark. A fresh session (from `copilot_delegate`) starts at 0. A session first seen through a resume starts at its first report, which is not counted. This never counts spend twice, even when reports arrive out of order.
-  - **Per-run label:** a task is labelled `scope: 'run'` only when its baseline came from the immediately preceding task on that session, and that report was complete. Every other case gets `scope: 'session'`, showing the cumulative figure. A complete session-scope report makes the sequence clean again.
+  - **Per-run label:** a task is labelled `scope: 'run'` only when its baseline came from the immediately preceding task on that session, and that report was complete. Every other case gets `scope: 'session'`, showing the cumulative figure. No published per-run figure is ever negative.
+  - **Discontinuities:** any of these breaks attribution: a missing report, a partial report, or a report below the watermark. The task is labelled session scope, and the sequence becomes unclean.
+  - **Recovery:** a later report that is complete and at or above the watermark is still labelled session scope, but it becomes the clean baseline for the next run.
   - **Outside this process:** use of the same session outside this process cannot be detected. Its spend shows up in the next difference. The README says so, and the total is labelled as observed session growth (see origin: Key Decisions).
 - **UUID resume stays on `--resume`:** it switches to `--session-id` only if Unit 1 shows that flag fails when the session is missing. The existing `hasLocalCopilotSession` preflight stays either way. New delegations always use a fresh plugin-generated UUID via `--session-id`.
 - **CLI capability gate:** `copilot --version` is read lazily once per process and cached in `processGlobal`. A table in the controls module maps each flag to its first version. Each flag is gated on its own version. If a call asks for a control the CLI lacks, it gets a structured upgrade error. The always-on `--session-id` (1.0.51) and `--usage-output-file` (1.0.80) are each left out when the CLI is too old for that flag, and only that feature degrades. If the version can't be read, every flag is treated as supported and the CLI's own error surfaces.
@@ -245,7 +247,11 @@ Copilot CLI 1.0.117 `copilot --help` and `copilot help billing|limits|monitoring
 - **Attachment roots:** workspace only. The workspace is OpenCode's project directory, which resume validation already uses as its root; the delegation's `cwd` does not change it.
 - **Resume attribution:** serialize resumes per session and label any ambiguous figure as a session total (Marcus, 2026-11-29).
 - **Attachment swap window:** narrow it and document what remains: re-check before spawn, and reject hard links.
-- **Probe credits:** Marcus approved live probes during implementation. Each probe has a 30-credit cap and a hard timeout. The total across all probes is capped at 300 credits, and the script tracks spend from each report and stops at that ceiling.
+- **Probe credits:** Marcus approved live probes during implementation, with a best-effort ceiling of 300 credits (approved 2026-11-29). Copilot has no hard spend limit: the per-probe cap is soft, and a probe that is cancelled or times out may spend credits without reporting them. The script therefore follows these rules:
+  - Launch a probe only if `spent + 60 <= 300`, which allows for the 30-credit cap plus 30 credits of overshoot.
+  - Count only the extra spend a resume adds.
+  - Stop on the first probe whose spend can't be reconciled.
+  - Each probe has a 30-credit cap and a hard timeout.
 
 ### Deferred to Implementation
 
@@ -294,12 +300,13 @@ stateDiagram-v2
 - Create: `tests/fixtures/usage/*.json` (scrubbed usage reports: normal, partial if observable, cap-stop, resume second run)
 - Create: `tests/fixtures/normal-run-1.0.116.jsonl` (the R20 live capture), plus `tests/fixtures/cap-stop.jsonl` and an error-exit capture, if they are distinct
 - Modify: `tests/fixtures/README.md` (provenance rows)
-- Create: `scripts/probe-copilot-cli.sh` (probe script: per-probe cap and hard timeout, 300-credit total ceiling tracked from reports, prompts free of secrets)
+- Create: `scripts/probe-copilot-cli.sh` (probe script: per-probe cap and hard timeout, best-effort 300-credit launch rule tracked from reports, stop on unreconciled spend, prompts free of secrets)
 - Test: `tests/jsonl-parser.test.ts` (normal-run capture parsed: expected event types and `result` fields); `tests/fixtures-scrub.test.ts` (new scrub check)
 
 **Approach:**
 - Run against the pinned CLI (`mise.toml`) in an isolated scratch directory with an isolated `COPILOT_HOME`. Verify the pin with a clean install first; the research found a cached-binary trap.
 - Probe each case: a normal `-p` run; SIGTERM mid-run; a forced error (bad model); a cap stop at 30 credits; a second run resuming the first run's session ID; `--session-id` with an unknown UUID; and an attachment (image plus document), with and without `--resume`.
+- Order the probes so the ones that may leave spend unreconciled run last: SIGTERM mid-run, then the forced error. A stop on unreconciled spend then costs the fewest answers. Questions left unanswered fall back to the conservative defaults.
 - For each probe, record the exit code, the stderr text, the last JSONL events, whether the report was written, the report's shape, and whether session state persisted.
 - Also record whether Copilot writes into a pre-created empty file at the usage path, and whether an empty report or no report results when it doesn't.
 - Credentials: the isolated `COPILOT_HOME` gets them from an environment variable set for the script run, never from a copied config. The script never enables xtrace or prints its environment, and it deletes the scratch home on exit (trap).
@@ -316,7 +323,7 @@ stateDiagram-v2
 
 **Verification:**
 - Every open question under "Deferred to Implementation" has a recorded answer, or "not observable" with the fallback chosen.
-- Total probe spend stays at or below 300 credits, recorded in the PR.
+- The PR records the launch decisions and reconciled spend for each probe, plus any probe whose spend went unreconciled.
 
 **Phase B: Foundations**
 
@@ -423,7 +430,7 @@ stateDiagram-v2
 **Dependencies:** Units 2 and 3
 
 **Files:**
-- Modify: `src/runtime/subprocess.ts` (a session-ID option, the usage-file option, the finalizing step across close, cancel and error, and a completion promise that resolves after enrichment)
+- Modify: `src/runtime/subprocess.ts` (a session-ID option, the usage-file option, the finalizing step across close, cancel and error; a raw `exitPromise` that resolves on child exit with code and stderr, separate from `completionPromise`, which resolves after enrichment)
 - Modify: `src/runtime/task-status.ts` (an internal finalizing state that is not terminal; publishing stays forward-only and idempotent)
 - Modify: `src/runtime/notify.ts` (back-patch the new fields; notify on the publish edge only)
 - Modify: `src/runtime/task-registry.ts` (new `TaskState` fields)
@@ -435,6 +442,8 @@ stateDiagram-v2
 
 **Approach:**
 - Resumability evidence: after the child exits, `hasLocalCopilotSession` is probed for the task's session ID. The result is present, absent, or unknown when the probe fails. Unit 1 decides whether "present" is strong enough to report the session as resumable.
+- One finalizing deadline covers both the usage read and the session-state probe. When it expires, the task publishes with whatever is done. Usage that wasn't read is `read-timeout`, and resumability that wasn't probed is `unknown`. A stalled lookup can't keep the task uncancellable or hold its resume slot.
+- The resume name and prefix fast-fail races `exitPromise`, not `completionPromise`, against its window. A prompt "session not found" exit is therefore still caught while enrichment runs. `copilot_output` and notices still wait for `completionPromise`.
 - If the terminal `result` event carries a different session ID, keep the plugin-chosen one and record the mismatch. Nothing reconciles them silently.
 - Mirror the error-then-close double event: finalizing runs once.
 - The envelope gains `session: { id, resumable }` with resumability `'yes' | 'no' | 'unknown'`.
@@ -450,6 +459,8 @@ stateDiagram-v2
 - Integration: `copilot_output(block:true)` issued while the usage read is gated returns only after the read, with usage present. A non-blocking call in the same window reports running.
 - Integration: cancel during finalizing is refused as not cancellable. A cancel that completes publishes `cancelled` with usage if a report was written.
 - Integration: a UUID resume of a missing session still fails before spawn. Name and prefix fast-fail behavior is unchanged.
+- Integration: a name/prefix no-match child that exits within the fast-fail window, with enrichment held past the window by a gate, still returns the normalized error and no task ID.
+- Edge case: a session-state probe held by a gate past the finalizing deadline publishes with `resumable: 'unknown'`, and frees the session's resume slot.
 - Edge case: on an older CLI, the session ID comes from the `result` event as it does today.
 
 **Verification:** No path publishes a terminal state before enrichment, and every path publishes exactly once.
@@ -483,7 +494,16 @@ stateDiagram-v2
 - Edge case: resuming a session first seen in this process gives a `scope: 'session'` figure. Its first report sets the watermark and adds nothing to the total. A second resume in sequence is labelled run scope, and its difference is added to the total.
 - Edge case (missing report): reports of 12, then none, then 20. The third task is labelled session scope with 20, and the total becomes 20. Nothing is attributed to a run that didn't report.
 - Edge case (partial then complete): a partial report of 10 followed by a complete report of 18 labels the second task session scope. The total is 18 and marked partial.
-- Edge case (out of order): reports of 20 then 15 leave the total at 20 and the watermark at 20.
+- Edge case (decreasing then recovering), for reports of 20, then 15, then 25, then 30:
+
+  | Report | Scope | Total |
+  |---|---|---|
+  | 20 | run, 20 | 20 |
+  | 15 | session, 15 | 20 |
+  | 25 | session, 25 | 25 |
+  | 30 | run, 5 | 30 |
+
+  No per-run figure is ever negative, and no run is credited more than the total grew.
 - Edge case (AE5): three tasks, one without usage. The total sums two and coverage notes that one is missing. A partial report marks the total partial.
 - Error path (AE6): cap-stop evidence produces `failure: { reason: 'credit-cap', cap: 30 }` in the envelope and a notice that names the cap. A generic failure without that evidence stays generic.
 - Edge case (AE4): a task cancelled with no report gives `usage.state: 'unavailable'` and no zero values anywhere.
@@ -594,7 +614,7 @@ stateDiagram-v2
 - **Interaction graph:** tools, then the shared controls module and capability gate, then `spawnCopilot`. Finalizing (usage store, session probe, accounting) runs next, then publish, which updates the registry, notify, the envelope and the RPC list, which feeds both TUIs.
 - **Error propagation:** validation and capability errors return `{ error }` before spawn. Usage, probe and sweep failures degrade to unavailable or unknown and never fail a task or block tool registration.
 - **State lifecycle risks:**
-  - The finalizing window must not leak. Use a bounded read timeout, and on timeout publish without usage.
+  - The finalizing window must not leak. One deadline covers the usage read and the session probe. On timeout, publish with `read-timeout` usage and `unknown` resumability.
   - Exactly one publish per task.
   - Baselines must survive record cleanup.
   - The usage directory is removed on every exit path the platform allows, and the sweep covers the rest.
@@ -615,7 +635,8 @@ stateDiagram-v2
 | Probes show no reliable cap-stop signal | R12 degrades to a generic failure noting the cap may have been hit. Marcus signs off in the Unit 1 PR. |
 | Copilot doesn't write the report on cancel or error | Usage shows as unavailable with a specific reason, per R11. |
 | The report shape changes between CLI versions | A bounded, tolerant parser that ignores unknown fields; fixtures with provenance; Fro Bot's daily pass checks flags against the pinned CLI. |
-| Finalizing hangs on a slow filesystem | A bounded read timeout; publish without usage on timeout. |
+| Finalizing hangs on a slow filesystem | One finalizing deadline covers the read and the session probe; publish with `read-timeout` and `unknown` on timeout. |
+| Probe spend exceeds the ceiling | Best-effort launch rule (spent + 60 must fit under 300), unreconcilable probes run last, and the run stops on unreconciled spend. |
 | Copilot ignores a pre-created usage file | Unit 1 checks it. If so, reserve the name only; the directory stays the trust boundary. |
 | PID reuse makes a dead owner look alive | Keep the directory (fail closed); a later sweep removes it once the PID is dead. |
 | Version detection costs one spawn per process | Cached in `processGlobal`; read lazily on first delegation. |
