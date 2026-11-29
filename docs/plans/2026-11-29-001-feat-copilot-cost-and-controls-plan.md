@@ -430,7 +430,7 @@ stateDiagram-v2
 **Dependencies:** Units 2 and 3
 
 **Files:**
-- Modify: `src/runtime/subprocess.ts` (a session-ID option, the usage-file option, the finalizing step across close, cancel and error; a raw `exitPromise` that resolves on child exit with code and stderr, separate from `completionPromise`, which resolves after enrichment)
+- Modify: `src/runtime/subprocess.ts` (a session-ID option, the usage-file option, the finalizing step across close, cancel and error; a raw `exitPromise` that resolves on the child's `close` event, after stdout and stderr drain and before enrichment, with code and stderr (Node's `exit` can precede the last stderr chunk), separate from `completionPromise`, which resolves after enrichment)
 - Modify: `src/runtime/task-status.ts` (an internal finalizing state that is not terminal; publishing stays forward-only and idempotent)
 - Modify: `src/runtime/notify.ts` (back-patch the new fields; notify on the publish edge only)
 - Modify: `src/runtime/task-registry.ts` (new `TaskState` fields)
@@ -614,7 +614,7 @@ stateDiagram-v2
 - **Interaction graph:** tools, then the shared controls module and capability gate, then `spawnCopilot`. Finalizing (usage store, session probe, accounting) runs next, then publish, which updates the registry, notify, the envelope and the RPC list, which feeds both TUIs.
 - **Error propagation:** validation and capability errors return `{ error }` before spawn. Usage, probe and sweep failures degrade to unavailable or unknown and never fail a task or block tool registration.
 - **State lifecycle risks:**
-  - The finalizing window must not leak. One deadline covers the usage read and the session probe. On timeout, publish with `read-timeout` usage and `unknown` resumability.
+  - The finalizing window must not leak. One deadline covers the usage read and the session probe. On timeout, publish with every result already available. Only the step still pending degrades: `read-timeout` usage, or `unknown` resumability.
   - Exactly one publish per task.
   - Baselines must survive record cleanup.
   - The usage directory is removed on every exit path the platform allows, and the sweep covers the rest.
