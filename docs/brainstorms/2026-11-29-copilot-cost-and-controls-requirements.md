@@ -43,18 +43,19 @@ The capability doc `docs/research/copilot-cli-capabilities-2026-04-27.md` is sta
 - R2. `copilot_delegate` accepts an optional AI-credit cap. It must be a finite integer, at least Copilot's minimum of 30 and at most a stated maximum. Any other value returns a structured error before anything is spawned. When the cap is omitted, the plugin imposes no cap.
 - R3. `copilot_delegate` accepts optional file attachments as a list of paths. Before anything is spawned, the plugin checks each path. A path that fails any check returns a structured error, and nothing is spawned. A path is accepted when:
   - it exists and is a regular file, not a directory or special file;
-  - it resolves, after symlinks, inside the workspace or an allowed `add_dir` root;
+  - it resolves, after symlinks, inside the workspace directory (`add_dir` is caller-supplied and unvalidated today, so it does not authorize uploads);
   - the call stays within a count limit and a per-file size limit.
   The plugin then passes Copilot the resolved real path.
 - R4. `copilot_resume` accepts the same reasoning effort and credit cap as `copilot_delegate`, with the same validation.
 - R5. The plugin adds no config surface for these controls. Defaults are Copilot's own, and every control value the plugin passes comes from the tool call.
 - R6. The `copilot_delegate` tool description tells OpenCode's model that the credit cap is soft, because one model call can overshoot it.
+- R6a. On a Copilot CLI too old for a control the call asks for, the tool returns a structured upgrade error and never drops the control silently. Capabilities the plugin uses on every run (the session ID and the usage report) degrade on an older CLI: the session ID is learned from Copilot's output as today, and usage shows as unavailable.
 
 **Session identity**
 
 - R7. Every new delegation starts with a plugin-chosen Copilot session ID. The task reports that ID from the start, including when the run fails before Copilot emits any event.
 - R8. When the run ends, the task says whether its session is resumable. A run that exits before Copilot created the session reports the ID, marked not resumable.
-- R9. `copilot_resume` of a session UUID uses Copilot's supported session-ID mechanism. Name and prefix targets keep today's behavior.
+- R9. `copilot_resume` of a session UUID never silently starts a fresh session. It moves to Copilot's session-ID flag only if that flag is shown to fail when the session is missing; otherwise it keeps today's `--resume` path. Name and prefix targets keep today's behavior.
 
 **Cost capture**
 
@@ -62,6 +63,7 @@ The capability doc `docs/research/copilot-cli-capabilities-2026-04-27.md` is sta
 - R11. Once a task is terminal, the `copilot_output` result includes a usage summary.
   - When no usage is available (an early crash, a cancellation before Copilot wrote it, or a CLI that doesn't produce it), the result says so instead of reporting zero.
   - When Copilot reports that some calls lack cost, the summary is marked partial.
+  - For a resumed session, the summary shows the cost this run added. When that can't be determined (Copilot's report is session-cumulative and no earlier report for the session is known), it shows the session's cumulative figure, labelled as a session total.
 - R12. A delegation that Copilot stops because it reached its credit cap reports that as a distinct reason naming the cap. The reason appears in the `copilot_output` result, the completion notice and `/copilot-status`.
 
 **`/copilot-status` display (V1 and V2 hosts alike)**
@@ -78,12 +80,12 @@ The capability doc `docs/research/copilot-cli-capabilities-2026-04-27.md` is sta
 - R15. The list title shows a running total of AI credits and premium requests for the server process.
   - The total lives in memory and resets when the process restarts.
   - Tasks keep their share after their records are cleaned up.
-  - The total counts only tasks with usage and notes when some tasks lack usage or are partial.
+  - The total counts each Copilot session once. It counts only tasks with usage and notes when some tasks lack usage or are partial. A session-total figure with no known baseline is left out of it.
   - The empty-state message also shows the total when it isn't zero.
 
 **Privacy and lifecycle**
 
-- R16. Usage data stays on the machine. The plugin never transmits it, never logs prompt text or user content with it, and adds no telemetry.
+- R16. The plugin never transmits usage data anywhere itself, never logs prompt text or user content with it, and adds no telemetry. Usage in a tool result reaches the host's model like any other tool output.
 - R17. Each task's usage file is a temporary local hand-off.
   - It lives in a plugin-owned per-process directory with owner-only permissions.
   - It is created symlink-safe and named only from plugin-generated IDs.
@@ -105,7 +107,7 @@ The capability doc `docs/research/copilot-cli-capabilities-2026-04-27.md` is sta
 ## Acceptance Examples
 
 - AE1. **Covers R2.** Given OpenCode's model calls `copilot_delegate` with a credit cap of 10, or a non-integer, when the tool validates the call, it returns a structured error naming the allowed range, and no Copilot process starts.
-- AE2. **Covers R3.** Given an attachment that is a directory, doesn't exist, or resolves outside the workspace and every `add_dir` root (including through a symlink), when the tool validates the call, it returns a structured error and no process starts.
+- AE2. **Covers R3.** Given an attachment that is a directory, doesn't exist, or resolves outside the workspace (including through a symlink, or inside a caller-supplied `add_dir`), when the tool validates the call, it returns a structured error and no process starts.
 - AE3. **Covers R7, R8.** Given a delegation whose Copilot process exits before creating its session, when the user checks `copilot_output`, the result carries the session ID and says the session isn't resumable.
 - AE4. **Covers R11.** Given a delegation cancelled before Copilot wrote its usage report, when the user checks `copilot_output`, the result says usage is unavailable and reports no zero values.
 - AE5. **Covers R15.** Given three finished delegations, one of which crashed without usage, when the user opens `/copilot-status`, the title total sums the two with usage and notes that one task has no usage.
@@ -145,7 +147,8 @@ The capability doc `docs/research/copilot-cli-capabilities-2026-04-27.md` is sta
 - **Cost lives in memory, with a temporary file only as a hand-off:** the running total and each task's usage are held in memory by the server. The per-task usage file exists only until it's read or the task is cleaned up, and a startup sweep handles crashes. Nothing is stored that would need an export and deletion story, which keeps the project's no-telemetry rule.
 - **Use Copilot's usage report, not the JSONL stream:** Copilot writes a structured usage report separate from the event stream. That keeps cost off the event shapes, which drift between CLI versions.
 - **Finished rows open a detail view; running rows keep the cancel confirmation:** this adds the breakdown without changing the cancel interaction, which the project keeps on host dialogs per AGENTS.md.
-- **Attachments stay in scope:** they're the only way to give Copilot a file without pasting it into the prompt, which is visible in `ps`. Their contents still leave the machine, and the README says so.
+- **Attachments stay in scope, workspace only:** they're the only way to give Copilot a file without pasting it into the prompt, which is visible in `ps`. Their contents still leave the machine, and the README says so. Only the workspace authorizes an upload, because `add_dir` is whatever the caller passed; other roots need their own authorization rule first.
+- **Resume cost is attributed, not summed:** Copilot's usage and credit cap are cumulative per session, so a resumed run's own cost is a difference from the previous report, and the running total counts each session once.
 - **Plan mode is deferred, not rejected:** the ideation doc `docs/ideation/2026-04-27-copilot-delegate-v0.2.md` recorded "Plan-mode → OpenCode todos integration" as rejected. That idea fed Copilot's plan into OpenCode's todos. A plain mode flag is a smaller ask. It waits until the visibility work shows how a plan-only result should look.
 - **Session identity moves to the supported flag:** connect is recorded as deferred in `docs/plans/2026-05-02-001-feat-copilot-session-continuity-resume-connect-plan.md`, because the CLI silently started fresh sessions. This work changes only how resume and new sessions get their ID. It doesn't revisit connect.
 
@@ -162,15 +165,14 @@ The capability doc `docs/research/copilot-cli-capabilities-2026-04-27.md` is sta
 
 ### Deferred to Planning
 
-- [Affects R1–R4, R7–R10][Needs research] Which Copilot CLI version introduced each flag? Should the plugin raise its supported CLI floor, or handle an older CLI that rejects a flag? A CLI that rejects the session-ID flag would fail every delegation.
 - [Affects R4][Needs research] Does Copilot accept attachments on a resumed session? If it does, extend R4 to attachments.
-- [Affects R1][Needs research] When an agent file sets `reasoning-effort` and the call passes one, which wins, and should the tool description say?
 - [Affects R11, R12][Needs research] Does Copilot write the usage report on cancellation and on a cap stop? How is a cap stop told apart from other failures: by the exit code, a JSONL event, or the report itself?
-- [Affects R10, R15][Needs research] On a resumed session, is the usage report per invocation or cumulative? If it's cumulative, summing it would double-count earlier work.
+- [Affects R11, R15][Needs research] Confirm that the usage report is session-cumulative on resume (release notes say prior spend counts toward the cap).
 - [Affects R8][Needs research] When has Copilot persisted a session well enough that resume can recover it?
 - [Affects R3, R2][Technical] What are the exact attachment count and size limits, and the credit-cap maximum?
-- [Affects R7][Technical] Can the plugin-chosen session ID be reused in the task ID, or must they stay separate?
 - [Affects R20][Technical] Which live prompt keeps the JSONL capture cheap, and how is it scrubbed to the existing fixture standard?
+
+Resolved by planning research (2026-11-29, Copilot CLI release notes and 1.0.117 help): flags arrived in `--reasoning-effort` 1.0.4, `--attachment` 1.0.41, `--session-id` 1.0.51, `--max-ai-credits` 1.0.67, `--usage-output-file` 1.0.80, and R6a sets the older-CLI policy. An explicit `--reasoning-effort` wins over agent frontmatter (1.0.88). The task ID stays separate from the Copilot session ID, because several tasks can share one session.
 
 ---
 
