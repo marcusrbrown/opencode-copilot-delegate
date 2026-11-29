@@ -55,7 +55,7 @@ The capability doc `docs/research/copilot-cli-capabilities-2026-04-27.md` is sta
 
 - R7. Every new delegation starts with a plugin-chosen Copilot session ID. The task reports that ID from the start, including when the run fails before Copilot emits any event.
 - R8. When the run ends, the task says whether its session is resumable. A run that exits before Copilot created the session reports the ID, marked not resumable.
-- R9. `copilot_resume` of a session UUID never silently starts a fresh session. It moves to Copilot's session-ID flag only if that flag is shown to fail when the session is missing; otherwise it keeps today's `--resume` path. Name and prefix targets keep today's behavior.
+- R9. `copilot_resume` of a session UUID never silently starts a fresh session. It moves to Copilot's session-ID flag only if that flag is shown to fail when the session is missing; otherwise it keeps today's `--resume` path. Name and prefix targets keep today's behavior. A resume of a session that already has a running task in this process is refused, so a session has one writer at a time and its cost can be attributed.
 
 **Cost capture**
 
