@@ -37,7 +37,7 @@ OpenCode users can't see what a delegation cost or bound its spend, and OpenCode
 
 - Resume and recent sessions from the TUI: remaining Units 4–6 of `docs/plans/2026-05-02-001-feat-copilot-session-continuity-resume-connect-plan.md`.
 - Validating `add_dir` on `copilot_delegate`. It was found unvalidated during research, but it is outside this scope; file it as an issue.
-- Correcting the stale field list in the `copilot_output` tool description (`started_at`, `agent_name`, `summary`) beyond the fields this plan adds. Fold it into Unit 8 only if it is cheap.
+- Moving the duplicated `MAX_CONCURRENT` limit into a shared module. It serves no requirement here.
 
 ## Context & Research
 
@@ -198,19 +198,42 @@ Copilot CLI 1.0.117 `copilot --help` and `copilot help billing|limits|monitoring
 
 - **Probe first, then lock the contracts:** help output doesn't define the report's nested shape, the partial marker, cap-stop evidence, or report timing on cancel and error. Unit 1 records PII-scrubbed fixtures, and the parser and cap-stop detection are written against them. When a probe can't settle a question, the code keeps the conservative default: usage unavailable, a generic failure, resumability unknown.
 - **The terminal state is published after enrichment:** a task stops being terminal-visible the moment the child exits. It sits in an internal finalizing step until usage is read, resumability is probed and the total is updated. Then status, envelope fields and the notice are published once. Blocking `copilot_output` waits through finalizing within its existing timeout. Non-blocking output, and the RPC, report the task as still running and not cancellable. This removes the race where a blocking call returns without usage.
-- **Resume cost is a delta from a session baseline:** the process keeps, per Copilot session ID, the last cumulative report it saw. A resumed task's own cost is its report minus that baseline. The running total adds each session's increase once. With no baseline in this process, the task shows the session figure labelled as a session total, and it stays out of the running total (see origin: Key Decisions).
+- **One active task per session:** while a task on a Copilot session is running or finalizing, `copilot_resume` of that session returns a structured error. The process keeps one writer per session, so reports for a session arrive in order.
+- **Resume cost uses a per-session watermark and sequence:** per Copilot session ID, the process keeps a watermark (the highest cumulative credits it has counted), the last report, and a flag saying whether the sequence is clean. That flag is false after a run with no report, or after a partial report.
+  - **Total:** a new report adds `max(0, report - watermark)` to the running total and raises the watermark. A fresh session (from `copilot_delegate`) starts at 0. A session first seen through a resume starts at its first report, which is not counted. This never counts spend twice, even when reports arrive out of order.
+  - **Per-run label:** a task is labelled `scope: 'run'` only when its baseline came from the immediately preceding task on that session, and that report was complete. Every other case gets `scope: 'session'`, showing the cumulative figure. A complete session-scope report makes the sequence clean again.
+  - **Outside this process:** use of the same session outside this process cannot be detected. Its spend shows up in the next difference. The README says so, and the total is labelled as observed session growth (see origin: Key Decisions).
 - **UUID resume stays on `--resume`:** it switches to `--session-id` only if Unit 1 shows that flag fails when the session is missing. The existing `hasLocalCopilotSession` preflight stays either way. New delegations always use a fresh plugin-generated UUID via `--session-id`.
-- **CLI capability gate:** `copilot --version` is read once per process and cached in `processGlobal`, and a small table maps each flag to its first version. If a call asks for a control the CLI lacks, it gets a structured upgrade error. On an older CLI the plugin omits `--session-id` and `--usage-output-file`, and those features degrade. An unreadable version is treated as supported, and the CLI's own error surfaces.
-- **One shared controls module:** the effort enum, cap bounds, attachment validation, capability checks and argv assembly live in one runtime module that both tools call. This removes the duplicated `appendRepeatedFlag` and `MAX_CONCURRENT`, which this work would otherwise copy a third time.
+- **CLI capability gate:** `copilot --version` is read lazily once per process and cached in `processGlobal`. A table in the controls module maps each flag to its first version. Each flag is gated on its own version. If a call asks for a control the CLI lacks, it gets a structured upgrade error. The always-on `--session-id` (1.0.51) and `--usage-output-file` (1.0.80) are each left out when the CLI is too old for that flag, and only that feature degrades. If the version can't be read, every flag is treated as supported and the CLI's own error surfaces.
+- **Four new runtime modules, no more:**
+  - `controls.ts`: the effort enum, cap bounds, attachment validation, the capability table and version cache, argv assembly, and the shared `appendRepeatedFlag`, which would otherwise be copied a third time.
+  - `usage-report.ts`: the pure, bounded parser.
+  - `usage-store.ts`: the directory, reservation, read and sweep.
+  - `usage-accounting.ts`: the pure watermark and sequence logic.
+
+  The sweep lives in `usage-store.ts` rather than in `rpc-port-sweep.ts`, because it unlinks per-task files rather than one known file name. It reuses `defaultIsPluginAlive` and the same lstat, grace and cap rules.
 - **Validation errors come from the tool, not the schema:** the zod fields stay permissive (optional string or number with descriptions). The range and enum checks run in `execute`, so AE1's message naming the range comes out identically on V1 and V2. That way V2's schema conversion never turns a range mistake into a host-level schema error.
-- **Usage files:** each process gets `<state dir>/copilot-delegate/usage/<pid>/`, created 0700. Before spawning, the plugin reserves `<taskId>.json` at 0600 with `O_EXCL|O_NOFOLLOW`. Copilot writes it, and the plugin reads it once with `O_NOFOLLOW` under a size bound, then deletes it. The state directory follows `pid-file.ts`'s `XDG_STATE_HOME` convention. The sweep mirrors `sweepStalePortFiles`, and it removes a confirmed-dead PID's directory without waiting for the grace period.
+- **Usage files:**
+  - **Directory:** each process gets `<state dir>/copilot-delegate/usage/<pid>/`, created 0700. The state directory follows `pid-file.ts`'s `XDG_STATE_HOME` convention.
+  - **Reservation:** before spawning, the plugin reserves `<taskId>.json` at 0600 with `O_EXCL|O_NOFOLLOW`. Unit 1 confirms that Copilot writes into a pre-existing file. If it doesn't, the plugin reserves only the name and creates nothing.
+  - **Read:** Copilot, which runs with `--allow-all-tools`, may have swapped the file, so the read is defensive. It opens with `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`, then `fstat`s the descriptor and requires a regular file. It reads at most bound+1 bytes, and anything else is `malformed`. The plugin then unlinks the path.
+  - **Record cleanup:** `deleteTask` and `cleanupAll` also unlink a task's reserved file.
+  - **Sweep:**
+    - It accepts only directory names matching `^[1-9][0-9]*$` that `lstat` as real directories, and lists a bounded number of entries in each.
+    - It unlinks only regular files named `<taskId>.json`, and never follows a link.
+    - It then removes the directory with a non-recursive `rmdir`.
+    - It leaves in place any directory that holds anything unexpected.
+    - A confirmed-dead PID's directory is removed without waiting for the grace period.
 - **Untrusted report:** parsing is bounded in bytes and depth. Numbers must be finite and non-negative. Model and subagent names have ANSI and other control characters stripped and are length-capped. Unknown fields are ignored. A malformed report means usage is unavailable and never fails the task.
 - **Listing finished tasks:** `/tasks/list` returns running, cancelling and finalizing tasks plus the most recent finished tasks, up to a fixed cap of 20. The total is computed from the per-session accumulator, not from the listed rows, so rows can roll off without changing it. The response gains a `usageTotal` object.
-- **Envelope shape:** `usage` is a discriminated union:
-  - `{ state: 'available', scope: 'run' | 'session', partial, credits, premiumRequests, tokens, byModel, byAgent }`
-  - `{ state: 'unavailable', reason: 'not-written' | 'malformed' | 'unsupported-cli' | 'cancelled-before-report' }`
-
-  A `failure` field carries `{ reason: 'no-output' | 'credit-cap', cap? }`. The legacy `tokens` field stays.
+- **Envelope shape:**
+  - `usage` is a discriminated union, and every terminal task carries one of these two forms:
+    - `{ state: 'available', scope: 'run' | 'session', partial, credits, premiumRequests, tokens, byModel, byAgent }`
+    - `{ state: 'unavailable', reason: 'not-written' | 'malformed' | 'unsupported-cli' | 'read-timeout' }`, where `not-written` covers both a missing file and an empty reserved file; the task status says whether it was cancelled.
+  - Every failed task gets a `failure` field: `{ reason: 'no-output' | 'credit-cap' | 'error', cap?, exitCode? }`.
+  - `session` is `{ id, resumable: 'yes' | 'no' | 'unknown' }`.
+  - The legacy `tokens` and `copilot_session_id` fields stay as they are.
+  - The RPC contract carries the same `failure` (with `cap`) and `session` shapes.
 
 ## Open Questions
 
@@ -219,8 +242,10 @@ Copilot CLI 1.0.117 `copilot --help` and `copilot help billing|limits|monitoring
 - **Which CLI version first supports each flag:** answered by the release notes listed under External References. R6a sets the policy for older CLIs.
 - **Agent `reasoning-effort` vs the call's value:** the explicit flag wins, and the tool description says so.
 - **Task ID vs session ID:** they stay separate, because several tasks can share a session.
-- **Attachment roots:** workspace only.
-- **Probe credits:** Marcus approved live probes during implementation, with a 30-credit cap on each probe.
+- **Attachment roots:** workspace only. The workspace is OpenCode's project directory, which resume validation already uses as its root; the delegation's `cwd` does not change it.
+- **Resume attribution:** serialize resumes per session and label any ambiguous figure as a session total (Marcus, 2026-11-29).
+- **Attachment swap window:** narrow it and document what remains: re-check before spawn, and reject hard links.
+- **Probe credits:** Marcus approved live probes during implementation. Each probe has a 30-credit cap and a hard timeout. The total across all probes is capped at 300 credits, and the script tracks spend from each report and stops at that ceiling.
 
 ### Deferred to Implementation
 
@@ -243,7 +268,7 @@ stateDiagram-v2
   running --> finalizing: child close / error
   cancelling --> finalizing: child close
   finalizing --> completed: read usage, probe session, fold total
-  finalizing --> failed: same, with failure reason (no-output / credit-cap / exit)
+  finalizing --> failed: same, with failure reason (no-output / credit-cap / error)
   finalizing --> cancelled: same, after cancel
   completed --> [*]
   failed --> [*]
@@ -267,23 +292,31 @@ stateDiagram-v2
 **Files:**
 - Modify: `docs/research/copilot-cli-capabilities-2026-04-27.md`. Either refresh it in place with a dated version header, or supersede it with a new dated doc that the old one links to.
 - Create: `tests/fixtures/usage/*.json` (scrubbed usage reports: normal, partial if observable, cap-stop, resume second run)
-- Create: `tests/fixtures/cap-stop.jsonl` and an error-exit capture, if they are distinct
+- Create: `tests/fixtures/normal-run-1.0.116.jsonl` (the R20 live capture), plus `tests/fixtures/cap-stop.jsonl` and an error-exit capture, if they are distinct
 - Modify: `tests/fixtures/README.md` (provenance rows)
-- Create: `scripts/probe-copilot-cli.sh` (repeatable probe script, caps always set, prompts free of secrets)
+- Create: `scripts/probe-copilot-cli.sh` (probe script: per-probe cap and hard timeout, 300-credit total ceiling tracked from reports, prompts free of secrets)
+- Test: `tests/jsonl-parser.test.ts` (normal-run capture parsed: expected event types and `result` fields); `tests/fixtures-scrub.test.ts` (new scrub check)
 
 **Approach:**
 - Run against the pinned CLI (`mise.toml`) in an isolated scratch directory with an isolated `COPILOT_HOME`. Verify the pin with a clean install first; the research found a cached-binary trap.
 - Probe each case: a normal `-p` run; SIGTERM mid-run; a forced error (bad model); a cap stop at 30 credits; a second run resuming the first run's session ID; `--session-id` with an unknown UUID; and an attachment (image plus document), with and without `--resume`.
 - For each probe, record the exit code, the stderr text, the last JSONL events, whether the report was written, the report's shape, and whether session state persisted.
-- Scrub the fixtures to the existing standard: no usernames, paths, tokens or prompt content.
+- Also record whether Copilot writes into a pre-created empty file at the usage path, and whether an empty report or no report results when it doesn't.
+- Credentials: the isolated `COPILOT_HOME` gets them from an environment variable set for the script run, never from a copied config. The script never enables xtrace or prints its environment, and it deletes the scratch home on exit (trap).
+- Scrub the fixtures:
+  - Apply the existing standard: no usernames, paths, tokens or prompt content.
+  - Replace session UUIDs with fixed placeholders.
+  - Remove account, org and enterprise names, quota and entitlement values, and request IDs.
 - Correct the six stale claims and document the five flags, with the version each was introduced.
 
 **Test scenarios:**
-- Test expectation: none. This unit is probe data and docs; the fixtures feed tests in Units 3–5. `tests/docs-frontmatter.test.ts` must still pass.
+- Happy path: the normal-run capture parses through `parseJsonlLine`, the event types match what `buildEnvelope` expects, and the `result` event carries the fields the envelope reads. Any drift is recorded in the research doc and fixed in the parser.
+- Edge case: the scrub test fails on any non-placeholder UUID and on any `ghp_`, `gho_` or `github_pat_` prefix in `tests/fixtures/`.
+- `tests/docs-frontmatter.test.ts` still passes.
 
 **Verification:**
 - Every open question under "Deferred to Implementation" has a recorded answer, or "not observable" with the fallback chosen.
-- The probe spend stays at or below the approved budget.
+- Total probe spend stays at or below 300 credits, recorded in the PR.
 
 **Phase B: Foundations**
 
@@ -296,15 +329,20 @@ stateDiagram-v2
 **Dependencies:** Unit 1 for the attachment and cap limits. A provisional constant is fine until those are known.
 
 **Files:**
-- Create: `src/runtime/controls.ts` (effort levels, cap bounds, attachment validation, argv builder, shared `appendRepeatedFlag` and concurrency limit)
-- Create: `src/runtime/copilot-capabilities.ts` (cached version read and flag-to-minimum-version table)
+- Create: `src/runtime/controls.ts` (effort levels, cap bounds, attachment validation, capability table and cached version read, argv builder, shared `appendRepeatedFlag`)
 - Modify: `src/runtime/continuity-validation.ts` (export the shared root helpers; add a regular-file validator that rejects missing paths)
-- Modify: `src/tools/delegate.ts` and `src/tools/resume.ts` (new optional args, with `.describe()` text that includes the soft-cap note and the effort precedence; call the shared module)
-- Test: `tests/controls.test.ts`, `tests/copilot-capabilities.test.ts`, `tests/tools.test.ts`, `tests/resume.test.ts`, `tests/continuity-validation.test.ts`, `tests/host-v2.test.ts`
+- Modify: `src/tools/delegate.ts` and `src/tools/resume.ts` (new optional args, with `.describe()` text covering the soft cap (R6), the effort precedence, and, on resume, that the cap counts the session's earlier spend; both call the shared module)
+- Test: `tests/controls.test.ts`, `tests/tools.test.ts`, `tests/resume.test.ts`, `tests/continuity-validation.test.ts`, `tests/host-v2.test.ts`
 
 **Approach:**
 - Range and enum checks return `{ error }` from `execute`, before spawn.
-- An attachment is accepted only if it is an absolute path that is a readable regular file inside the canonical workspace, within the count and size limits, and not starting with `--`. The plugin passes the resolved real path.
+- An attachment is accepted only if it meets all of these:
+  - an absolute path, not starting with `--`;
+  - a readable regular file with a link count of 1;
+  - inside the canonical project directory, which is the workspace;
+  - within the count and size limits.
+- The plugin passes the resolved real path, and re-checks it with `lstat` immediately before spawn.
+- A swap window remains between that re-check and Copilot opening the file. The README documents it.
 - The capability gate runs before spawn. A requested control the CLI doesn't support produces an upgrade error that names the required version.
 - No config surface.
 
@@ -315,8 +353,15 @@ stateDiagram-v2
 **Test scenarios:**
 - Happy path: effort `high` plus cap 40 plus one workspace file produces the matching argv flags. Omitting all three adds no new flags (AE7).
 - Error path: a cap of 10 (AE1), a non-integer, NaN, or a value above the maximum each return an error naming the range and spawn nothing.
-- Error path: an attachment that is a directory, is missing, is a FIFO, resolves outside the workspace through a symlink, sits inside a caller `add_dir` outside the workspace, starts with `--`, is too large, or pushes the count over the limit returns an error and spawns nothing (AE2).
-- Error path: on a CLI reporting 1.0.60, asking for a cap or attachment returns an upgrade error naming 1.0.67 or 1.0.41. With no controls requested, the delegation spawns without `--session-id` or the usage-file flag.
+- Error path (AE2): each of these returns an error and spawns nothing:
+  - an attachment that is a directory, missing, or a FIFO;
+  - a hard link;
+  - one that resolves outside the project directory through a symlink, or sits under a delegation `cwd` or caller `add_dir` outside it;
+  - one that starts with `--` or is too large;
+  - an attachment that pushes the count over the limit;
+  - a file swapped for a symlink between validation and the pre-spawn re-check.
+- Error path: on a CLI reporting 1.0.60, a cap request returns an upgrade error naming 1.0.67, and an attachment is accepted. On 1.0.40, an attachment request returns an error naming 1.0.41.
+- Edge case: per-flag degrade. With no controls requested, 1.0.60 spawns with `--session-id` and without the usage-file flag, and 1.0.50 spawns with neither.
 - Edge case: when the version can't be read, the call proceeds with all flags.
 - Integration: V2 `tool.reload()` and `tool.list()` still register four tools with the new args. V1 normalized schemas keep the arg descriptions.
 - Integration: resume accepts effort and cap with identical validation.
@@ -332,19 +377,20 @@ stateDiagram-v2
 **Dependencies:** Unit 1 fixtures for the parser.
 
 **Files:**
-- Create: `src/runtime/usage-store.ts` (directory setup, per-task reservation, read and delete, cleanup on process exit)
+- Create: `src/runtime/usage-store.ts` (directory setup, per-task reservation, defensive read and delete, record-cleanup unlink, process-exit cleanup, startup sweep)
 - Create: `src/runtime/usage-report.ts` (bounded parse into a normalized summary: credits from `totalNanoAiu`, premium requests, tokens, per-model, per-agent, partial flag)
-- Create: `src/runtime/usage-sweep.ts` (or extend `rpc-port-sweep.ts` with a second target)
 - Modify: `src/lib/ansi.ts` (control-character stripping helper)
 - Modify: `src/core/process.ts` and `src/runtime/process-core.ts` (create the directory and run the sweep in the non-blocking init region; add removal to teardown; thread `usageDir` through `ProcessResources`)
 - Modify: `src/hosts/v1.ts`, `src/hosts/v2.ts`, `src/core/tools.ts` (pass the usage directory to the tools)
 - Modify: `src/lib/rpc-cleanup.ts` (V1 exit cleanup of the usage directory)
-- Test: `tests/usage-store.test.ts`, `tests/usage-report.test.ts`, `tests/usage-sweep.test.ts`, `tests/process-core.lifecycle.test.ts`
+- Modify: `src/runtime/task-registry.ts` (`deleteTask` and `cleanupAll` unlink the reserved file)
+- Test: `tests/usage-store.test.ts`, `tests/usage-report.test.ts`, `tests/process-core.lifecycle.test.ts`
 
 **Approach:**
 - The directory is keyed by PID, not the V1 session ID, so liveness checks are meaningful.
-- The sweep runs after reaping. It skips the current PID, keeps any live or indeterminate owner (EPERM counts as alive), uses `lstat` throughout, removes non-recursively, and works on a bounded number of entries.
+- The sweep runs after reaping and follows the Key Technical Decisions rule. It skips the current PID and keeps any live or indeterminate owner (EPERM counts as alive).
 - Init failures never block tool registration.
+- Logs carry only counts, never paths' contents, prompt text or report fields (R16).
 
 **Execution note:** Implement test-first, with injected liveness and an injected clock.
 
@@ -357,8 +403,11 @@ stateDiagram-v2
 - Happy path: the reserved file is mode 0600 in a 0700 directory. A fixture report parses into the expected credits (nano-AIU divided by 1e9), premium requests, tokens and per-model and per-agent lines.
 - Edge case: a missing file gives unavailable, `not-written`. A file at the byte bound is read; one above it gives unavailable, `malformed`. Negative, NaN or string numbers give `malformed`. A subagent name containing ANSI and control characters is stripped and capped.
 - Edge case: a partial marker, in whatever form Unit 1 found, sets `partial: true`.
-- Error path: a reserved path swapped for a symlink before the read is refused.
-- Integration (AE8): a directory owned by a dead PID is removed at startup on the first pass. A live PID's directory, an EPERM owner, and the current process's own directory are all kept.
+- Error path: a reserved path swapped for a symlink, a FIFO or a directory before the read gives `malformed` without blocking. A file that grows past the bound after `fstat` is still cut off at bound+1 bytes.
+- Edge case: an empty reserved file gives `not-written`.
+- Integration (AE8): a crashed PID's directory holding leftover report files is emptied and removed on the first pass. Kept untouched: a live PID's directory, an EPERM owner, the current process's own directory, a non-numeric directory name, and a directory containing a symlink entry or an unexpected file.
+- Integration: `deleteTask` and `cleanupAll` remove a reserved file that was never read.
+- Integration: no log line from the store or sweep contains report fields or paths' contents.
 - Integration: V2 teardown and V1 `beforeExit` remove the process's directory.
 
 **Verification:** No usage file outlives its read or its process, short of an indeterminate owner that later sweeps remove.
@@ -379,7 +428,7 @@ stateDiagram-v2
 - Modify: `src/runtime/notify.ts` (back-patch the new fields; notify on the publish edge only)
 - Modify: `src/runtime/task-registry.ts` (new `TaskState` fields)
 - Modify: `src/tools/delegate.ts` (generate the UUID; pass `--session-id` when supported)
-- Modify: `src/tools/resume.ts` (keep `--resume` for UUIDs unless Unit 1 proves `--session-id` fails closed; keep the preflight)
+- Modify: `src/tools/resume.ts` (keep `--resume` for UUIDs unless Unit 1 proves `--session-id` fails closed; keep the preflight; refuse a resume while another task on the same session is running or finalizing)
 - Modify: `src/tools/output.ts` (blocking waits through finalizing; non-blocking reports running)
 - Modify: `src/runtime/cancel-helper.ts` (finalizing is not cancellable)
 - Test: `tests/subprocess.test.ts`, `tests/notify.test.ts`, `tests/tools.test.ts`, `tests/resume.test.ts`, `tests/task-status.test.ts`
@@ -388,12 +437,15 @@ stateDiagram-v2
 - Resumability evidence: after the child exits, `hasLocalCopilotSession` is probed for the task's session ID. The result is present, absent, or unknown when the probe fails. Unit 1 decides whether "present" is strong enough to report the session as resumable.
 - If the terminal `result` event carries a different session ID, keep the plugin-chosen one and record the mismatch. Nothing reconciles them silently.
 - Mirror the error-then-close double event: finalizing runs once.
+- The envelope gains `session: { id, resumable }` with resumability `'yes' | 'no' | 'unknown'`.
+- Session serialization keys on the task's known session ID. A name or prefix target is resolved first, and the guard applies once the ID is known.
 
 **Execution note:** Add the race tests first, using gate files so no assertion depends on wall-clock time.
 
 **Test scenarios:**
 - Happy path: a delegation's task reports its session ID immediately and at completion.
-- Error path (AE3): the child exits before creating a session. The output carries the ID and `resumable: false`. When the probe throws, the output says resumability is unknown.
+- Error path (AE3): the child exits before creating a session. The output carries `session.id` and `resumable: 'no'`. When the probe throws, it carries `resumable: 'unknown'`.
+- Error path: a second `copilot_resume` of a session that has a running or finalizing task returns a structured error and spawns nothing. Once that task publishes, the same resume succeeds.
 - Error path: a spawn `error` event followed by `close` runs finalizing once and sends exactly one notice.
 - Integration: `copilot_output(block:true)` issued while the usage read is gated returns only after the read, with usage present. A non-blocking call in the same window reports running.
 - Integration: cancel during finalizing is refused as not cancellable. A cancel that completes publishes `cancelled` with usage if a report was written.
@@ -411,23 +463,27 @@ stateDiagram-v2
 **Dependencies:** Units 3 and 4
 
 **Files:**
-- Create: `src/runtime/usage-accounting.ts` (a `processGlobal` per-session baseline map, a run-delta calculation, and the running-total accumulator with coverage counts)
+- Create: `src/runtime/usage-accounting.ts` (a pure function plus a `processGlobal` store: per-session watermark, last report and clean-sequence flag; scope labelling; the running total with coverage and partial counts)
 - Modify: `src/runtime/envelope.ts` (the `usage` union and the `failure` field; `tokens` unchanged)
 - Modify: `src/runtime/subprocess.ts` (`failureReason` gains `credit-cap` with the cap value, detected per Unit 1's evidence)
 - Modify: `src/runtime/notify.ts` (cap-stop sentence)
 - Test: `tests/usage-accounting.test.ts`, `tests/envelope.test.ts`, `tests/notify.test.ts`, `tests/subprocess.test.ts`
 
 **Approach:**
-- On publish, look up the session's baseline. If one exists, the run delta is the current report minus the baseline, and the total is increased by that delta. Without a baseline, a fresh session (a plugin-generated ID) counts its full report as the run cost. For a resumed session, the same figure counts with `scope: 'session'` and is excluded from the total.
-- Store the new report as the baseline.
-- A negative delta means a reset or a concurrent writer. In that case show the scope as session and exclude it from the total.
+- Apply the watermark and sequence rule from Key Technical Decisions on publish.
+- A task with no report marks its session's sequence unclean. The task adds nothing to the total, and the total's coverage counts it as missing.
+- A partial report raises the watermark, marks the total partial, and leaves the sequence unclean, so the next run is labelled session scope.
+- The detail and envelope figures for `scope: 'run'` are `report - previous report`. For `scope: 'session'`, they are the cumulative report.
 
 **Execution note:** Implement test-first. The accounting is pure.
 
 **Test scenarios:**
 - Happy path: two fresh delegations at 12 and 8 credits make a total of 20.
-- Happy path: a delegation at 12, then a resume of the same session whose report reads 20, gives the resume task a run cost of 8. The total stays 20 and counts the session once.
-- Edge case: resuming a session first seen in this process gives a `scope: 'session'` figure that stays out of the total. A negative delta is treated the same way.
+- Happy path: a delegation at 12, then a resume of the same session whose report reads 20, gives the resume task a run cost of 8. The total is 20, counting the session once.
+- Edge case: resuming a session first seen in this process gives a `scope: 'session'` figure. Its first report sets the watermark and adds nothing to the total. A second resume in sequence is labelled run scope, and its difference is added to the total.
+- Edge case (missing report): reports of 12, then none, then 20. The third task is labelled session scope with 20, and the total becomes 20. Nothing is attributed to a run that didn't report.
+- Edge case (partial then complete): a partial report of 10 followed by a complete report of 18 labels the second task session scope. The total is 18 and marked partial.
+- Edge case (out of order): reports of 20 then 15 leave the total at 20 and the watermark at 20.
 - Edge case (AE5): three tasks, one without usage. The total sums two and coverage notes that one is missing. A partial report marks the total partial.
 - Error path (AE6): cap-stop evidence produces `failure: { reason: 'credit-cap', cap: 30 }` in the envelope and a notice that names the cap. A generic failure without that evidence stays generic.
 - Edge case (AE4): a task cancelled with no report gives `usage.state: 'unavailable'` and no zero values anywhere.
@@ -446,7 +502,7 @@ stateDiagram-v2
 **Dependencies:** Unit 5
 
 **Files:**
-- Modify: `src/runtime/rpc-contract.ts` (strict additions: per-task usage summary, failure reason, session ID, resumable state, a finalizing flag, and a top-level `usageTotal` with coverage)
+- Modify: `src/runtime/rpc-contract.ts` (strict additions: per-task usage summary, the `failure` object with the cap value, the `session` object, a finalizing flag, and a top-level `usageTotal` with coverage and a partial flag)
 - Modify: `src/runtime/rpc-server.ts` (list active tasks plus the 20 most recent finished ones; widen `RpcTaskRecord`)
 - Modify: `src/tui/rpc-client.ts` (parse the new fields)
 - Test: `tests/rpc-contract.test.ts`, `tests/rpc-server.test.ts` (rewrite the "filters terminal tasks" case), `src/tui/__tests__/rpc-client.test.ts`
@@ -457,7 +513,7 @@ stateDiagram-v2
 - Happy path: a mix of running, finalizing and finished tasks returns all of them, with the correct cap and order and the total.
 - Edge case: 25 finished tasks return 20, while the total still reflects all 25.
 - Error path: a malformed server field fails strict parsing on the client and shows as "status unavailable", never as an empty list.
-- Integration: the RPC response contains no prompt text, file contents or tokens.
+- Integration: the RPC response contains no prompt text, file contents, attachment paths, or credentials and auth tokens. Usage token counts are expected.
 
 **Verification:** The contract tests pin the new shape, and the old running-only test is replaced.
 
@@ -488,7 +544,8 @@ stateDiagram-v2
   | cap stop | the cap reason |
   | session scope | credits plus a "session total" mark |
 
-- Credits show to one decimal place.
+- Credits show to one decimal place, and a non-zero figure below 0.1 shows as `<0.1`. A real zero is never shown for missing data.
+- The title's total is labelled as observed session growth.
 - The detail view lists credits, premium requests, tokens, one line per model and per agent, the session ID and resumability.
 - The title carries the total and coverage. The empty alert shows the total when it is non-zero.
 - RPC unavailable shows "status unavailable".
@@ -511,14 +568,19 @@ stateDiagram-v2
 
 **Goal:** User-facing documentation and the release entry.
 
-**Requirements:** R6, R21; success criteria
+**Requirements:** R21 (the R6 description text ships in Unit 2); success criteria
 
 **Dependencies:** Units 2–7
 
 **Files:**
-- Modify: `README.md` (new arguments, the soft cap, where cost appears, attachments sent to Copilot, the CLI floor per feature)
+- Modify: `README.md`:
+  - the new arguments and the soft cap;
+  - where cost appears, and that the total is observed session growth, so use of a session outside this process lands in it;
+  - that attachments are uploaded to Copilot from the project directory only, with the remaining swap window;
+  - that resumes of one session run one at a time;
+  - the CLI floor per feature.
 - Modify: `AGENTS.md` (architecture tree entries for the new runtime modules)
-- Modify: `src/tools/output.ts` (`TOOL_DESCRIPTION` lists the `usage` and `failure` fields)
+- Modify: `src/tools/output.ts` (`TOOL_DESCRIPTION` lists the `usage`, `failure` and `session` fields, and the stale `started_at`, `agent_name` and `summary` entries are corrected)
 - Create: `.changeset/*.md` (`minor`)
 - Test: `tests/docs-frontmatter.test.ts` (unchanged; must pass)
 
@@ -554,6 +616,7 @@ stateDiagram-v2
 | Copilot doesn't write the report on cancel or error | Usage shows as unavailable with a specific reason, per R11. |
 | The report shape changes between CLI versions | A bounded, tolerant parser that ignores unknown fields; fixtures with provenance; Fro Bot's daily pass checks flags against the pinned CLI. |
 | Finalizing hangs on a slow filesystem | A bounded read timeout; publish without usage on timeout. |
+| Copilot ignores a pre-created usage file | Unit 1 checks it. If so, reserve the name only; the directory stays the trust boundary. |
 | PID reuse makes a dead owner look alive | Keep the directory (fail closed); a later sweep removes it once the PID is dead. |
 | Version detection costs one spawn per process | Cached in `processGlobal`; read lazily on first delegation. |
 | Listing finished tasks changes RPC semantics | Strict contract tests on both client and server, with V1 and V2 flow tests. |
