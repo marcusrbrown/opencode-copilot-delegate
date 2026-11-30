@@ -84,7 +84,7 @@ The plugin logs the resolved auth source (not the token value) at delegation sta
 
 Returns `{ task_id: string }` — a `cpl_`-prefixed UUID.
 
-**Copilot home.** `copilot_delegate` and `copilot_resume` always spawn Copilot with an absolute, canonical `COPILOT_HOME` resolved from the operator's environment (`COPILOT_HOME`, then legacy `COPILOT_CONFIG_DIR`, then `~/.copilot`). A relative `COPILOT_HOME` resolves against OpenCode's working directory for both tools. Sessions created earlier under a relative home in a workspace directory stay reachable by starting OpenCode with an absolute `COPILOT_HOME` pointing at that store.
+**Copilot home.** `copilot_delegate` and `copilot_resume` always spawn Copilot with an absolute, canonical `COPILOT_HOME` resolved from the operator's environment (`COPILOT_HOME`, then legacy `COPILOT_CONFIG_DIR`, then `~/.copilot`). A relative `COPILOT_HOME` resolves against OpenCode's working directory for both tools. Sessions created earlier under a relative home in a workspace directory stay reachable by starting OpenCode with an absolute `COPILOT_HOME` pointing at that store. If you set only the legacy `COPILOT_CONFIG_DIR`, Copilot never read it, so sessions delegated before this release live in the CLI's default store (`~/.copilot`). To keep them reachable, unset `COPILOT_CONFIG_DIR` or start OpenCode with `COPILOT_HOME` set to that store.
 
 ### `copilot_output`
 
