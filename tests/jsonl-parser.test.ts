@@ -360,7 +360,11 @@ describe('parseJsonlLine', () => {
         messages[0]?.data.content === 'OK',
         'reply is the synthetic OK',
       ).toBe(true)
-      expect(messages[0]?.data.toolRequests).toEqual([])
+      const toolRequests = messages[0]?.data.toolRequests
+      expect(
+        Array.isArray(toolRequests) && toolRequests.length === 0,
+        'reply carries no tool requests',
+      ).toBe(true)
       expect(usage).toHaveLength(1)
 
       // And `result` is the last event and carries the fields the envelope reads

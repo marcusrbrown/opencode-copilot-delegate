@@ -20,7 +20,7 @@ Unit 1 of the cost-and-controls plan. It settles the questions `copilot --help` 
 | The usage report is **session-cumulative on resume**, and `result.usage.premiumRequests` on stdout is too. | The watermark design in the plan is right. |
 | Copilot **writes the report on every path that starts a session**: success, resume, SIGTERM, model error, auth error. It writes none when the CLI rejects the call before a session starts. | Usage `not-written` is expected for pre-flight rejections. Cancel by SIGTERM still yields a report. |
 | Copilot **replaces** a pre-created usage file (new inode, mode 0600); it does not write into it. | Reserve the name only, or tolerate replacement. The directory is the trust boundary. |
-| `hasLocalCopilotSession` checks `session.db`, which 1.0.116 creates **lazily** (only after the agent's `sql` tool runs). None of the successful sessions had one. | **Live bug**: the UUID-resume preflight reports a normal session as missing on 1.0.116. The resumable marker is `events.jsonl`. |
+| `hasLocalCopilotSession` checks `session.db`, which 1.0.116 creates **lazily** (only after the agent's `sql` tool runs). None of the successful sessions had one. | **Fixed in #645** (was a live bug): the UUID-resume preflight reported a normal session as missing on 1.0.116. It now accepts `events.jsonl` or `session.db`. |
 | `--resume=<unknown uuid>` now **fails closed** (exit 1, no session). `--session-id <unknown uuid>` silently **creates** a session with that ID. `--session-id <existing uuid>` resumes it. | Keep UUID resume on `--resume`. Use `--session-id` only for new delegations. |
 | A running copy of the pinned binary can silently be a newer cached version. | See "Version trap". |
 
@@ -206,7 +206,7 @@ Observed unless marked otherwise.
 
 Related drift found while probing:
 
-- `COPILOT_HOME` moves config and state (default `~/.copilot`); `COPILOT_CACHE_HOME` moves downloaded CLI versions; XDG variables no longer move Copilot's files. The plugin's `resolveConfigDir` reads `COPILOT_CONFIG_DIR`, which Copilot does not honor.
+- `COPILOT_HOME` moves config and state (default `~/.copilot`); `COPILOT_CACHE_HOME` moves downloaded CLI versions; XDG variables no longer move Copilot's files. At probe time the plugin's `resolveConfigDir` read `COPILOT_CONFIG_DIR`, which Copilot does not honor. #645 replaced it: both tools now spawn Copilot with an absolute operator `COPILOT_HOME`.
 - `--sync-session[=on|off]` controls read-only history sync to the user's GitHub account (probes used `off`).
 - `--output-format json` sessions now emit `session.error` for a failed model call, with `result.exitCode` 1.
 
@@ -234,7 +234,10 @@ Checked against `parseJsonlLine` and `buildEnvelope` (`tests/jsonl-parser.test.t
 
 ## Follow-ups for later units
 
-- **Fix `hasLocalCopilotSession`** to check `events.jsonl` (and keep `resolveConfigDir` aligned with `COPILOT_HOME`). On 1.0.116 the current `session.db` check reports normal sessions as missing. Unit 4 owns the preflight; this may deserve a hotfix on its own.
+- **Done in #645:** `hasLocalCopilotSession` checks `events.jsonl` with `session.db` as a fallback, and the Copilot home comes from operator env only (`COPILOT_HOME`, then `COPILOT_CONFIG_DIR`, then `~/.copilot`), passed to the child as an absolute `COPILOT_HOME`.
+- **Found after the probes (2026-11-30, live check on #645), fixed in #649:**
+  - A non-interactive `--resume` without a prompt fails: exit 1, `No prompt provided. Run in an interactive terminal or provide a prompt with -p or via standard in.`. `copilot_resume` sent no prompt, so it could not complete on 1.0.116.
+  - `-p <text>` breaks when the text starts with `-`. The CLI's argument parser reads it as a flag: `error: unexpected argument '--…' found`. The single-element form `--prompt=<text>` parses correctly. Confirmed live: a resumed run with prompt `--version please just reply with the word AGAIN.` completed with `AGAIN`.
 - **Unit 3 parser:** key partial and unavailable on `aiCreditsStatus` as above; read `totalPremiumRequestCost` too, since credits may be 0 for premium-request users. Treat a missing or empty report file as `not-written` (expected for pre-flight rejections).
 - **Unit 5:** a failed run's `failure.reason` can come from `session.error`; a cap stop cannot be detected on premium-request accounts and may not be detectable elsewhere without a live capture.
 - **File an issue** for `copilot_delegate` `add_dir` validation (already noted in the plan).
