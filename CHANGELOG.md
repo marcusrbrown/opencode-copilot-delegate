@@ -1,5 +1,19 @@
 # opencode-copilot-delegate
 
+## 0.15.0
+
+### Minor Changes
+
+- 341b343: Fix `copilot_resume` refusing valid UUID sessions on Copilot CLI 1.0.116. The local-session preflight now accepts a session directory containing `events.jsonl` (or `session.db` for older CLIs) instead of requiring `session.db`, which the CLI only creates lazily.
+
+  The preflight looks up the operator's Copilot home (`COPILOT_HOME`, then legacy `COPILOT_CONFIG_DIR`, then `~/.copilot`; empty values are ignored). That home is resolved to an absolute canonical path and passed to the spawned Copilot process as `COPILOT_HOME` by both `copilot_delegate` and `copilot_resume`, so the preflight, the CLI and delegated sessions always share one session store, even when `COPILOT_HOME` is relative or only legacy `COPILOT_CONFIG_DIR` is set. A relative `COPILOT_HOME` now resolves against OpenCode's working directory for both tools; sessions created earlier under a relative home in a workspace directory stay reachable by starting OpenCode with an absolute `COPILOT_HOME` pointing at that store.
+
+  `config_dir` can no longer select a different home: it may only confirm the operator's home, and any other value is rejected before spawning (the error does not echo the supplied path). Migration: if you used `config_dir` to switch Copilot homes, start OpenCode with an absolute `COPILOT_HOME` instead and pass `config_dir` only to confirm that home.
+
+- 8eda732: Fix `copilot_resume` failing on Copilot CLI 1.0.116, which exits with `No prompt provided` when a non-interactive `--resume` has no prompt. `copilot_resume` now takes an optional `prompt` argument (non-empty string) and always passes it to Copilot. When `prompt` is omitted it sends `Continue where you left off.`. All other arguments and validation are unchanged.
+
+  Both `copilot_resume` and `copilot_delegate` now pass the prompt as a single `--prompt=<text>` argument instead of `-p <text>`. The CLI's argument parser rejected a prompt that began with `-` (for example `--version please…`) as an unknown flag; such prompts now reach Copilot intact.
+
 ## 0.14.1
 
 ### Patch Changes
