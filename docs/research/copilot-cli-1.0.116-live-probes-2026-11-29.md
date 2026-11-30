@@ -16,7 +16,7 @@ Unit 1 of the cost-and-controls plan. It settles the questions `copilot --help` 
 
 | Finding | Effect |
 | --- | --- |
-| This account reports **0 AI credits** in every report (`totalNanoAiu: 0`, `aiCreditsStatus` is `unavailable` or `complete`). Premium requests are the only cost signal (`totalPremiumRequestCost`). | A real zero and "unavailable" are indistinguishable by `totalNanoAiu` alone. Parse `aiCreditsStatus`; never show 0 credits unless the status is `complete`. The cap cannot be exercised on a premium-request account (see Cap stop). |
+| This account reports **0 AI credits** in every report (`totalNanoAiu: 0`), but `aiCreditsStatus` varies by model: `unavailable` on `mai-code-1.1-flash`, `complete` on `claude-haiku-4.5`, absent when no model call was made. Premium requests (`totalPremiumRequestCost`) are the only cost signal. | `complete` with 0 credits next to a nonzero premium-request cost (haiku: 0.33) means credits are not metered here, so 0 is not a measurement. Parse `aiCreditsStatus` and show premium requests when credits are 0 or not `complete`. The cap cannot be exercised on this account (see Cap stop). |
 | The usage report is **session-cumulative on resume**, and `result.usage.premiumRequests` on stdout is too. | The watermark design in the plan is right. |
 | Copilot **writes the report on every path that starts a session**: success, resume, SIGTERM, model error, auth error. It writes none when the CLI rejects the call before a session starts. | Usage `not-written` is expected for pre-flight rejections. Cancel by SIGTERM still yields a report. |
 | Copilot **replaces** a pre-created usage file (new inode, mode 0600); it does not write into it. | Reserve the name only, or tolerate replacement. The directory is the trust boundary. |
@@ -39,11 +39,62 @@ The plugin passes neither flag, so it runs whatever is newest in the user's cach
 
 ## Method and spend
 
-- One isolated environment per script run: `COPILOT_HOME`, `COPILOT_CACHE_HOME`, `HOME` and cwd under a scratch directory outside the repository, removed by an `EXIT` trap. The credential came from `COPILOT_GITHUB_TOKEN`, set only for the script process, and the child ran with an allow-listed environment. Every probe passed `--max-ai-credits 30`, `--sync-session=off` and a hard timeout (SIGTERM, then SIGKILL).
+- One isolated environment per script run: `COPILOT_HOME`, `COPILOT_CACHE_HOME`, `HOME` and cwd under a fresh 0700 directory outside the repository (`mktemp -d`), with the volatile part removed by an `EXIT` trap. The credential came from `COPILOT_GITHUB_TOKEN`, set only for the script process; the child ran with an allow-listed environment. Every probe passed `--max-ai-credits 30`, `--sync-session=off` and a hard timeout (SIGTERM, then SIGKILL).
 - Spend rule: launch only if `spent + 60 <= 300` AI credits, track from each report, and stop on the first unreconciled probe.
-- **Unit mismatch:** every report read `totalNanoAiu: 0`, so reconciled AI-credit spend is **0 for the whole session** and the rule could never bind. A premium-request ceiling (10, margin 2) was added to the script as a stand-in. Reconciled spend: **4.66 premium requests, 0 AI credits** across 33 launches: 25 reconciled from a report, 7 pre-flight rejections reconciled to zero from log evidence, and `attach-text`, which the script flagged unreconciled and was reconciled by hand (see below).
+- **Unit mismatch:** every report read `totalNanoAiu: 0`, so reconciled AI-credit spend is **0 for the whole session** and the rule could never bind. A premium-request ceiling (10, margin 2) was added to the script as a stand-in. Recorded spend: **4.41 premium requests, 0 AI credits** across 33 launches, plus two launches whose spend was not recorded (rows 2 and 4 of the ledger below). An earlier draft of this doc said 4.66; that figure assumed 0.25 for row 2 and was an inference, not a recorded value, so it is withdrawn.
 - Cheapest model found: `mai-code-1.1-flash` (0.25 premium requests per prompt). `claude-haiku-4.5` costs 0.33. `gpt-6-luna`, `gemini-3.8-flash`, `claude-haiku-5.5` and `claude-sonnet-5` are listed by `copilot help config` but returned `Model "<name>" is not available` on this account.
-- **Judgment call on the stop rule:** the first multi-probe run stopped at `attach-text` (no report). It was reconciled to zero from independent evidence (stderr pre-flight rejection, empty stdout, no `events.jsonl` in the session directory) and probing resumed. The script now applies that rule for any probe with no report: reconcile to zero only when neither stdout nor the session event log shows a model call; otherwise stop.
+- **How the stop rule was applied, and what changed.** During the run, `attach-text` (no report) tripped the script's stop. It was reconciled to zero by hand from stderr, empty stdout and the absence of `events.jsonl`, and probing resumed. The first script version also reconciled any report-less probe to zero whenever no model call was visible in the logs, defaulted a missing `totalPremiumRequestCost` to 0, and let wrapper probes (SIGTERM, session-id, bad-token) swallow the stop status. The hardened script (this PR) reconciles a probe in only two cases: a valid report with present, numeric totals in the applicable unit (credits count only when `aiCreditsStatus` is `complete`; `unavailable` with 0 nano-AIU is premium-requests-only; a status-less report with empty `modelMetrics` is a no-call report), or no report plus a positively identified pre-flight rejection (exit 1, a known rejection message on stderr, empty stdout, no `events.jsonl`). Everything else stops the run with exit 20. Under the hardened rules, 30 of the 33 launches below reconcile; rows 1, 2 and 4 (manual model-selection runs whose reports were not kept) would stop the run. The probe table that follows has one row per distinct probe; the ledger lists every launch.
+
+### Per-launch ledger
+
+All 33 launches, in order. "Run" is the UTC start time (HH:MM:SS, 2026-11-30) of the script invocation. "Counted" is the increase over the previous report of the same session (resumes) and is what the ceiling tracked. AI credits were 0 for every row that has a report. Status: `unavail.` = `aiCreditsStatus: "unavailable"`; `complete` = `"complete"`; `absent` = no status field (all-zero report, no model call). `n/r` = not recorded.
+
+The first five launches were manual model-selection attempts made while the script was still being edited. For those, only the exit code, "report written", and the figures noted below were recorded; the model names were **not** recorded, so none is given. The 04:09:23 start time of `complete-status.json` ties row 5 to `claude-haiku-4.5`. Rows 6–33 ran with the script's default `mai-code-1.1-flash` unless the Model column says otherwise.
+
+| # | Run | Probe | Model | Exit | Report | Status | Reported | Counted |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 04:08:16 | normal | n/r | 1 | yes | n/r | 0 | 0 |
+| 2 | 04:08:42 | normal | n/r | 0 | yes | n/r | n/r | **n/r** |
+| 3 | 04:09:00 | normal | n/r | 1 | yes | absent (zeros) | 0 | 0 |
+| 4 | 04:09:09 | normal | n/r | 1 | yes | n/r | n/r | **n/r** |
+| 5 | 04:09:17 | normal | claude-haiku-4.5 | 0 | yes | complete | 0.33 | 0.33 |
+| 6 | 04:10:46 | normal | mai-code-1.1-flash | 0 | yes | unavail. | 0.25 | 0.25 |
+| 7 | 04:10:46 | resume | mai-code-1.1-flash | 0 | yes | unavail. | 0.50 | 0.25 |
+| 8 | 04:10:46 | session-id-fresh | mai-code-1.1-flash | 0 | yes | unavail. | 0.25 | 0.25 |
+| 9 | 04:10:46 | session-id-existing | mai-code-1.1-flash | 0 | yes | unavail. | 0.50 | 0.25 |
+| 10 | 04:10:46 | session-id-unknown | mai-code-1.1-flash | 0 | yes | unavail. | 0.25 | 0.25 |
+| 11 | 04:10:46 | attach-text | mai-code-1.1-flash | 1 | no | n/a | n/a | 0 |
+| 12 | 04:12:00 | normal | mai-code-1.1-flash | 0 | yes | unavail. | 0.25 | 0.25 |
+| 13 | 04:12:00 | attach-image | mai-code-1.1-flash | 0 | yes | unavail. | 0.25 | 0.25 |
+| 14 | 04:12:00 | attach-pdf | mai-code-1.1-flash | 0 | yes | unavail. | 0.25 | 0.25 |
+| 15 | 04:12:00 | attach-resume | mai-code-1.1-flash | 0 | yes | unavail. | 0.50 | 0.25 |
+| 16 | 04:12:00 | attach-many | mai-code-1.1-flash | 0 | yes | unavail. | 0.25 | 0.25 |
+| 17 | 04:12:00 | attach-missing | mai-code-1.1-flash | 1 | no | n/a | n/a | 0 |
+| 18 | 04:12:00 | attach-oversize | mai-code-1.1-flash | 1 | no | n/a | n/a | 0 |
+| 19 | 04:14:09 | attach-large | mai-code-1.1-flash | 0 | yes | unavail. | 0.25 | 0.25 |
+| 20 | 04:14:09 | cap-stop | claude-sonnet-5 | 1 | yes | absent (zeros) | 0 | 0 |
+| 21 | 04:14:44 | cap-stop | claude-haiku-4.5 | 0 | yes | complete | 0.33 | 0.33 |
+| 22 | 04:17:30 | sigterm | mai-code-1.1-flash | 143 | yes | unavail. | 0.25 | 0.25 |
+| 23 | 04:17:30 | error-model | not-a-real-model-probe | 1 | yes | absent (zeros) | 0 | 0 |
+| 24 | 04:17:30 | error-auth | mai-code-1.1-flash, bad token | 1 | yes | absent (zeros) | 0 | 0 |
+| 25 | 04:21:17 | error-model | not-a-real-model-probe | 1 | yes | absent (zeros) | 0 | 0 |
+| 26 | 04:21:17 | attach-missing | mai-code-1.1-flash | 1 | no | n/a | n/a | 0 |
+| 27 | 04:21:17 | resume-after-error | mai-code-1.1-flash | 0 | yes | unavail. | 0.25 | 0.25 |
+| 28 | 04:21:17 | resume-after-preflight | mai-code-1.1-flash | 1 | no | n/a | n/a | 0 |
+| 29 | 04:22:03 | resume-unknown | mai-code-1.1-flash | 1 | no | n/a | n/a | 0 |
+| 30 | 04:22:30 | effort-high | mai-code-1.1-flash | 0 | yes | unavail. | 0.25 | 0.25 |
+| 31 | 04:22:30 | effort-bogus | mai-code-1.1-flash | 1 | no | n/a | n/a | 0 |
+| 32 | later | flag-effort | mai-code-1.1-flash | 0 | yes | unavail. | 0.25 | 0.25 |
+| 33 | later | flag-no-remote | mai-code-1.1-flash | 1 | no | n/a | n/a | 0 |
+| | | **Recorded total** | | | | | | **4.41** |
+
+Reconciliation of the total:
+
+- Rows 6–33 are recorded exactly and sum to 4.08 (per-run sums: 1.25 + 1.25 + 0.25 + 0.33 + 0.25 + 0.25 + 0 + 0.25 + 0.25).
+- Rows 1, 3 and 5 are recorded: 0, 0 and 0.33. Together with 4.08 that gives **4.41**.
+- **Rows 2 and 4 (the 04:08:42 exit-0 run and the 04:09:09 exit-1 run) have no recorded spend.** Both wrote a usage report; the report contents were not kept. Row 4 exited 1, so it was most likely a failed model call with no spend; row 2 exited 0, so it made a model call, and by price it cost one request of some model (0.25 for `mai-code-1.1-flash`, 0.33 for `claude-haiku-4.5`). The earlier 4.66 figure assumed 0.25 for row 2. That is an inference, so the true total lies somewhere in 4.41 to about 4.74 premium requests, with 4.66 plausible but unverified.
+- No row is missing or invented: the rows are the script's per-run ledgers, the directory and exit-code listing taken during the run, and the fixtures. The raw captures and ledger files were deleted afterwards, so rows 2 and 4 cannot be recovered. The premium-request ceiling of 10 held in every case, whichever way rows 2 and 4 resolve.
+- Rows 1–5 and row 11 were under the **first** script version's reconciliation rules; row 11 (`attach-text`) is the one that tripped the stop and was reconciled by hand. Under the hardened rules, rows 11, 17, 18, 26, 28, 29, 31 and 33 reconcile as pre-flight rejections (exit 1, known stderr message, empty stdout, no `events.jsonl`); rows 3, 20, 23–25 are no-call reports; rows 1, 2 and 4 would **stop the run**, because their reports were not kept and so cannot be shown to be complete.
 
 ## Probe results
 
@@ -116,7 +167,12 @@ Written with `--usage-output-file <path>` as a single pretty-printed JSON object
 ```
 
 - `totalNanoAiu / 1e9` is the AI-credit total; `totalPremiumRequestCost` is the premium-request total. Per-model and per-agent entries repeat both. `usage` token counts live per model, not at the top level.
-- **`aiCreditsStatus`** is the completeness marker, at the top level and per model. Observed values: `"unavailable"` (0 nano; `mai-code-1.1-flash`), `"complete"` (0 nano; `claude-haiku-4.5`), and absent when no model call was made (error runs). `copilot help billing` says a "(partial)" subtotal means some calls reported no cost; a `"partial"` value is therefore likely but **not observed**, because this account never reports nonzero credits. Parser rule: only `complete` makes `totalNanoAiu` a trustworthy total; any other or missing value on a run that made model calls is partial or unavailable.
+- **`aiCreditsStatus`** is the completeness marker, at the top level and per model. It is **not** always `unavailable`. Observed values and the conditions they appeared under:
+  - `"unavailable"` (0 nano): every report from a run that made a model call on `mai-code-1.1-flash`, across all probe kinds (normal, resume, `--session-id`, attachments, SIGTERM, effort flags). 15 reports.
+  - `"complete"` (0 nano, nonzero premium requests): both reports from `claude-haiku-4.5`: the model-selection `normal` run (1 request, 0.33) and the 300-tool-call `cap-stop` run (4 requests, 0.33). 2 reports.
+  - absent: reports from runs that made no model call (bad model, unavailable model, bad token). All zeros, empty `modelMetrics`.
+  - Within one model the value did not vary by probe kind. Only two models ever reached a model call, so the discriminator is **the model** as far as this data shows (it is unknown why one reports `complete` at 0 credits and the other `unavailable`). `complete` at 0 credits with a nonzero premium-request cost means this account's credits are not metered, not that the call was free. A `"partial"` value (mentioned by `copilot help billing`) was **not observed**.
+  - Parser rule: only `complete` makes `totalNanoAiu` a trustworthy total, and only a `complete` total above 0 is a credit measurement; any other or missing value on a run that made model calls is partial or unavailable for credits. Always carry `totalPremiumRequestCost`.
 - `agentMetrics` held only `main`. `invocationCount` (1.0.115) was **not** present on `main`; subagent entries were not observed.
 - A run with no model call has an all-zero report with empty `modelMetrics`, `agentMetrics` and `providerModelMetrics`, and no `aiCreditsStatus`.
 - `tests/fixtures/usage/synthetic-nonzero-credits.json` is **hand-derived** from `complete-status.json` (only the `totalNanoAiu` values changed, to 12.5 credits). It exists so parser tests can exercise nonzero credits; no live report has one.
@@ -127,7 +183,7 @@ Written with `--usage-output-file <path>` as a single pretty-printed JSON object
 Observed unless marked otherwise.
 
 - **Report shape and partial marker:** shape above. Marker is `aiCreditsStatus`; the `partial` value is not observable on this account (fallback: treat anything other than `complete` as not a trustworthy total).
-- **Cap stop evidence: not observable.** The cap was accepted (`session.start.data.sessionLimits.maxAiCredits: 30`), but this account reports 0 credits, so the cap never accumulates. A 300-tool-call run completed with exit 0 and `aiCreditsStatus: "complete"`. No exit code, stderr text, JSONL event or report field distinguishes a cap stop. Unverified hints from the bundled JS: a `session_limits_exhausted.requested` event, a `session.session_limits_changed` event, and an interactive "Session limit reached" dialog (which `-p` cannot answer). **Fallback per the plan:** R12 degrades to a generic failure noting the cap may have been reached. **That needs Marcus's sign-off in the PR.** A probe on an AI-credit-billed account would settle it.
+- **Cap stop evidence: not observable.** The cap was accepted (`session.start.data.sessionLimits.maxAiCredits: 30`), but this account reports 0 credits, so the cap never accumulates. A 300-tool-call run completed with exit 0 and `aiCreditsStatus: "complete"`. No exit code, stderr text, JSONL event or report field distinguishes a cap stop. Unverified hints from the bundled JS: a `session_limits_exhausted.requested` event, a `session.session_limits_changed` event, and an interactive "Session limit reached" dialog (which `-p` cannot answer). **Fallback per the plan:** R12 degrades to a generic failure noting the cap may have been reached. **That needs the maintainer's sign-off in the PR.** A probe on an AI-credit-billed account would settle it.
 - **Report timing on cancel and error:** written on SIGTERM, bad model and bad token, as well as success. Not written for pre-flight rejections (attachment, bad flag, unknown `--resume` UUID), which have no session.
 - **Pre-created empty 0600 file:** Copilot replaces it (new inode, mode stays 0600) rather than writing in place. With no pre-created file it creates one at 0600. Not tested: a pre-created symlink.
 - **Report on resume:** session-cumulative, including `requests.count`, `totalPremiumRequestCost` and `sessionStartTime`. The `result` event's `usage.premiumRequests` is cumulative too.
