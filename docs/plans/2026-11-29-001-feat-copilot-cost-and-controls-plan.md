@@ -320,7 +320,7 @@ stateDiagram-v2
 - Create: `tests/fixtures/usage/*.json` (scrubbed usage reports: normal, partial if observable, cap-stop, resume second run)
 - Create: `tests/fixtures/normal-run-1.0.116.jsonl` (the R20 live capture), plus `tests/fixtures/cap-stop.jsonl` and an error-exit capture, if they are distinct
 - Modify: `tests/fixtures/README.md` (provenance rows)
-- Create: `scripts/probe-copilot-cli.sh` (probe script: per-probe cap and hard timeout, best-effort 300-credit launch rule tracked from reports, stop on unreconciled spend, prompts free of secrets)
+- Created, then removed: a one-off probe script and scrubber (`scripts/probe-copilot-cli.sh`, `scripts/probe-scrub.ts`). Review kept finding edge cases in a tool that had run once, so Marcus chose to delete them (2026-11-29). The re-probe procedure is the "Re-probing a future CLI" checklist in `docs/research/copilot-cli-1.0.116-live-probes-2026-11-29.md`.
 - Test: `tests/jsonl-parser.test.ts` (normal-run capture parsed: expected event types and `result` fields); `tests/fixtures-scrub.test.ts` (new scrub check)
 
 **Approach:**

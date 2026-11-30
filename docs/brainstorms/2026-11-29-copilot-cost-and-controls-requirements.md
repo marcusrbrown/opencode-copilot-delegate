@@ -173,7 +173,7 @@ Resolved by the Unit 1 live probes on CLI 1.0.116 (2026-11-29, `docs/research/co
 - [Affects R11, R15] The report is session-cumulative on resume.
 - [Affects R8] A session is resumable once its `events.jsonl` exists, even after a model error.
 - [Affects R3, R2] Copilot showed no attachment ceiling (12 files, 21 MB were accepted) and the cap maximum was not observable. The plugin sets 10 files, 20 MB each, and a cap bound of 10000.
-- [Affects R20] The capture uses `mai-code-1.1-flash` with a one-word prompt. The fixtures are scrubbed by `scripts/probe-scrub.ts` and checked by `tests/fixtures-scrub.test.ts`.
+- [Affects R20] The capture uses `mai-code-1.1-flash` with a one-word prompt. The fixtures were scrubbed by a one-off script, since removed, and are guarded by `tests/fixtures-scrub.test.ts`.
 
 Resolved by planning research (2026-11-29, Copilot CLI release notes and 1.0.117 help): flags arrived in `--reasoning-effort` 1.0.4, `--attachment` 1.0.41, `--session-id` 1.0.51, `--max-ai-credits` 1.0.67, `--usage-output-file` 1.0.80, and R6a sets the older-CLI policy. An explicit `--reasoning-effort` wins over agent frontmatter (1.0.88). The task ID stays separate from the Copilot session ID, because several tasks can share one session.
 
