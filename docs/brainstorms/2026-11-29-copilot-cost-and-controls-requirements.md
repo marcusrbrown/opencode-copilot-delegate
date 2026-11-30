@@ -60,7 +60,7 @@ The capability doc `docs/research/copilot-cli-capabilities-2026-04-27.md` is sta
 
 **Cost capture**
 
-- R10. Each delegation and each resume captures Copilot's usage report for its task: AI credits, premium requests, and input, output, cache and reasoning tokens, broken down by model and by subagent. Accounts are billed either in AI credits or in premium requests. The summary leads with AI credits when Copilot marks them complete (`aiCreditsStatus: complete`), and otherwise with premium requests. It always shows both when present.
+- R10. Each delegation and each resume captures Copilot's usage report for its task: AI credits, premium requests, and input, output, cache and reasoning tokens, broken down by model and by subagent. Accounts are billed either in AI credits or in premium requests. The summary leads with AI credits when Copilot marks them complete (`aiCreditsStatus: complete`) and the credit total is above zero, and otherwise with premium requests. A complete status with zero credits was observed on premium-request billing. It always shows both when present.
 - R11. Once a task is terminal, the `copilot_output` result includes a usage summary.
   - When no usage is available (an early crash, a cancellation before Copilot wrote it, or a CLI that doesn't produce it), the result says so instead of reporting zero.
   - When Copilot reports that some calls lack cost, the summary is marked partial.
