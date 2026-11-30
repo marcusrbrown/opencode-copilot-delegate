@@ -70,28 +70,10 @@ Stderr texts (paths scrubbed):
 
 - All paths under `$HOME` replaced with `$HOME` literal.
 - Session UUIDs and timestamps are left as-is (not PII) **in the 1.0.34 and 1.0.40 captures only**. `tests/fixtures-scrub.test.ts` allowlists those five files by name; do not add to that list.
-- Captures from 1.0.116 onward are scrubbed by `scripts/probe-scrub.ts` and checked by `tests/fixtures-scrub.test.ts`:
+- Captures from 1.0.116 onward are scrubbed by `scripts/probe-scrub.ts` and checked by `tests/fixtures-scrub.test.ts` and `tests/probe-scrub.test.ts`. The JSONL scrubber is an **allowlist**: per event type it keeps only the `data` fields the tests need, and drops the rest. In particular:
+  - inherited local metadata is emptied: `session.skills_loaded`, `session.custom_agents_updated`, `session.mcp_servers_loaded`, plugin events, instruction text and `session.start.data.context` beyond `cwd`
+  - prompt text (`user.message` `content` and `transformedContent`), completed tool `arguments`, and streamed tool input (`assistant.tool_call_delta.inputDelta`) are replaced with markers; partial tool output events are dropped
   - session, event, message and request UUIDs become `00000000-0000-4000-8000-NNNNNNNNNNNN` (the session's own ID is always `...0001`); `call_*` tool-call IDs become `call_NNNN`; request IDs become `REQUEST_ID`
-  - the probe run directory becomes `$PROBE_RUN` and other home paths `$HOME`
-  - prompt text (`user.message` `content` and `transformedContent`), tool `arguments` values, tool titles and instruction text are replaced with markers
+  - strings that survive the allowlist still pass a safety net: token-shaped strings become `<token>`, e-mail addresses `<email>`, home and `/root` paths `$HOME`, the probe run directory `$PROBE_RUN`, and `/tmp`, `/var/folders` and `/private/var` paths `$TMP`
   - opaque provider blobs (`apiCallId`, prompt-cache break state) are dropped
-  - no account, organization or enterprise names, quota values or entitlements appear in the raw captures; the script's output was checked for usernames, `/Users`/`/home` paths and `gh*_`/`github_pat_` token prefixes
-
-## Event Types Observed
-
-| Type                                | Description                          | Ephemeral |
-| ----------------------------------- | ------------------------------------ | --------- |
-| `session.mcp_server_status_changed` | MCP server connected                 | Yes       |
-| `session.mcp_servers_loaded`        | All MCP servers loaded               | Yes       |
-| `session.skills_loaded`             | Skills discovered                    | Yes       |
-| `session.tools_updated`             | Tools updated with model             | Yes       |
-| `user.message`                      | User prompt with transformed content | No        |
-| `assistant.turn_start`              | Turn begins                          | No        |
-| `assistant.reasoning_delta`         | Streaming reasoning chunk            | Yes       |
-| `assistant.reasoning`               | Full reasoning content               | Yes       |
-| `assistant.message_delta`           | Streaming message chunk              | Yes       |
-| `assistant.message`                 | Complete message with tool requests  | No        |
-| `tool.execution_start`              | Tool invocation begins               | No        |
-| `tool.execution_complete`           | Tool result returned                 | No        |
-| `assistant.turn_end`                | Turn ends                            | No        |
-| `result`                            | Session summary with usage stats     | No        |
+  - re-running the scrubber over a committed fixture must leave it unchanged (`tests/probe-scrub.test.ts` checks this)

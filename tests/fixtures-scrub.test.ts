@@ -94,6 +94,28 @@ describe('fixture scrubbing', () => {
     }
   })
 
+  it('keeps no inherited skill, agent or plugin metadata and no streamed input in 1.0.116 captures', () => {
+    const events = files
+      .filter((f) => f.rel.endsWith('-1.0.116.jsonl'))
+      .flatMap((f) => f.text.split('\n').filter((l) => l.length > 0))
+      .map(
+        (l) =>
+          JSON.parse(l) as { type?: string; data?: Record<string, unknown> },
+      )
+    const inherited = events.filter((e) =>
+      /^(?:session\.(?:skills_loaded|custom_agents_updated|mcp_servers_loaded)|plugin\.)/.test(
+        e.type ?? '',
+      ),
+    )
+    expect(inherited.length).toBeGreaterThan(0)
+    for (const event of inherited) expect(event.data).toEqual({})
+    for (const event of events.filter(
+      (e) => e.type === 'assistant.tool_call_delta',
+    )) {
+      expect(event.data?.inputDelta).toBe('<redacted>')
+    }
+  })
+
   it('has no prompt text in 1.0.116 captures', () => {
     // user.message content is replaced by a marker; tool arguments by <redacted>
     const userMessages = files
