@@ -266,7 +266,8 @@ Unit 1 answered these with live probes on CLI 1.0.116. Evidence is in `docs/rese
   - `events.jsonl` marks a resumable session. A session that hit a model error still resumes.
   - A directory with only `workspace.yaml` (a pre-flight failure) does not resume.
   - `session.db` appears only when the agent's `sql` tool runs.
-  - Main's UUID preflight checks `session.db`, so it refuses normal sessions. The separate hotfix PR (`fix/resume-preflight-events-jsonl`) fixes this and also honors `COPILOT_HOME`. Unit 4 builds on it.
+  - The UUID preflight used to check only `session.db`, so it refused normal sessions. #645 fixed that: it accepts `events.jsonl` or `session.db`, and both tools spawn Copilot with an absolute operator `COPILOT_HOME`. Unit 4 builds on it.
+  - A non-interactive `--resume` needs a prompt, and `-p <text>` breaks when the text starts with `-`. #649 gives `copilot_resume` an optional prompt (default "Continue where you left off.") and passes prompts as `--prompt=<text>` on both tools. Unit 2 builds its argv on that form.
 - **`--session-id` with a missing session:** observed. It silently creates a session with that UUID. `--resume=<unknown uuid>` fails closed. UUID resume therefore stays on `--resume`, and new delegations use `--session-id <fresh uuid>`.
 - **Pre-created usage file:** observed. Copilot replaces it with a new inode at mode 0600 rather than writing into it. Reserving the name with an `O_EXCL` placeholder still prevents name collisions, but the directory is the trust boundary, and the read-time `fstat` check is what matters.
 - **Attachments on `--resume`:** observed working. A follow-up can extend R4.
