@@ -216,6 +216,12 @@ async function validateResumeInputs(
 ): Promise<ValidatedResumeInputs | { error: string }> {
   const { directory, targetId, configDir } = opts
 
+  // The tool schema already enforces min(1); launchResume is also an exported
+  // seam (planned RPC route), so it must not spawn `--prompt=` with no text.
+  if (opts.prompt !== undefined && opts.prompt.length === 0) {
+    return { error: 'prompt must be a non-empty string when provided' }
+  }
+
   const targetResult = await validateTarget(
     targetId,
     configDir,
@@ -391,6 +397,11 @@ const TOOL_DESCRIPTION = [
   'Prompt: Copilot CLI requires a prompt for non-interactive resume, so the tool',
   `always sends one as \`--prompt=<text>\`. Pass \`prompt\` to tell the session what to do next;`,
   `when omitted, it sends "${DEFAULT_RESUME_PROMPT}".`,
+  '',
+  'Tool restrictions: resume spawns Copilot with `--allow-all-tools`. Per-run tool',
+  'restrictions (`allow_tool` / `deny_tool`) from the original delegation are not',
+  'reapplied by the plugin, and whether Copilot restores them from the session is',
+  'unverified. Do not rely on a prior `deny_tool` still being in force.',
 ].join('\n')
 
 export function createResumeTool(options: ResumeToolOptions) {
@@ -427,7 +438,7 @@ export function createResumeTool(options: ResumeToolOptions) {
         .min(1)
         .optional()
         .describe(
-          `Instruction for the resumed session, sent as \`--prompt=<prompt>\`. Copilot CLI requires a prompt for non-interactive resume. When omitted, "${DEFAULT_RESUME_PROMPT}" is sent.`,
+          `Instruction for the resumed session, sent as \`--prompt=<prompt>\`. Copilot CLI requires a prompt for non-interactive resume. When omitted, "${DEFAULT_RESUME_PROMPT}" is sent. Visible in \`ps\` output (upstream limitation) — never include secrets, tokens, or PII.`,
         ),
     },
     async execute(args, ctx) {
