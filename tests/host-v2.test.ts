@@ -398,15 +398,16 @@ printf '%s\\n' '{"type":"result","sessionId":"${SESSION_ID}","exitCode":0,"usage
       prompt: 'Finish the --refactor',
     })
     expect(explicit.status).toBe('complete')
-    expect(readFileSync(argvLog, 'utf8').split('\n')).toContain(
-      '--prompt=Finish the --refactor',
-    )
+    // The fake truncates argv.log per run, so each read is that child's argv.
+    const explicitArgv = readFileSync(argvLog, 'utf8').split('\n')
+    expect(explicitArgv).toContain(`--resume=${SESSION_ID}`)
+    expect(explicitArgv).toContain('--prompt=Finish the --refactor')
 
     const omitted = await resumeViaV2(fake, {})
     expect(omitted.status).toBe('complete')
-    expect(readFileSync(argvLog, 'utf8').split('\n')).toContain(
-      '--prompt=Continue where you left off.',
-    )
+    const omittedArgv = readFileSync(argvLog, 'utf8').split('\n')
+    expect(omittedArgv).toContain(`--resume=${SESSION_ID}`)
+    expect(omittedArgv).toContain('--prompt=Continue where you left off.')
   })
 })
 

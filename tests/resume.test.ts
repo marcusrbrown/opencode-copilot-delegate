@@ -1018,29 +1018,37 @@ describe('resume prompt (CLI 1.0.116 requires a prompt for non-interactive resum
     expect(promptSchema.safeParse('go on').success).toBe(true)
   })
 
-  it('launchResume rejects an empty-string prompt with a structured error before spawning', async () => {
+  it('launchResume rejects an empty-string prompt with a structured error before home confirmation and spawn', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'resume-empty-launch-'))
     tempPaths.push(cwd)
-    const { binDir, configDir } = makeFakeResumeBin()
-    const marker = join(cwd, 'spawned.txt')
-    writeFileSync(
-      join(binDir, 'copilot'),
-      `#!/usr/bin/env bash\n: > ${marker}\nexit 0\n`,
-    )
-    process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
-    process.env.COPILOT_HOME = configDir
 
-    const result = await launchResume({
+    // confirmHome is the first step after prompt validation (preflight and
+    // spawn come later), so "never called" proves the rejection came first.
+    let confirmHomeCalls = 0
+    const confirmHome: NonNullable<
+      Parameters<typeof launchResume>[0]['confirmHome']
+    > = async () => {
+      confirmHomeCalls += 1
+      return { error: 'stop after home confirmation' }
+    }
+    const base = {
       client: makeMockClient(),
       directory: cwd,
       sessionID: 'empty-prompt-session',
       targetId: VALID_UUID,
-      prompt: '',
-    })
+      confirmHome,
+    }
 
-    expect(result).toEqual({ error: expect.stringContaining('prompt') })
-    await delay(50)
-    expect(existsSync(marker)).toBe(false)
+    const rejected = await launchResume({ ...base, prompt: '' })
+
+    expect(rejected).toEqual({ error: expect.stringContaining('prompt') })
+    expect(confirmHomeCalls).toBe(0)
+
+    // Control: with the prompt omitted, validation proceeds to the seam.
+    const omitted = await launchResume(base)
+
+    expect(omitted).toEqual({ error: 'stop after home confirmation' })
+    expect(confirmHomeCalls).toBe(1)
   })
 
   it('the fake CLI reproduces the real failure when the prompt is missing', async () => {
