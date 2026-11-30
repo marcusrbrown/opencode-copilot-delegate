@@ -1,5 +1,4 @@
-import { realpathSync } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { isErrnoException } from '../lib/errno'
@@ -28,30 +27,47 @@ export function resolveOperatorHome(
   )
 }
 
-// A caller-supplied config_dir may only confirm the operator's home. Both sides
-// are canonicalized (realpath, falling back to resolve) so symlinks to the home
-// compare equal and workspace-controlled lookalikes do not.
-export function confirmOperatorHome(
+// Resolves the operator's Copilot home to the absolute, canonical path that both
+// the preflight and the child must use (the plugin passes it to the child as
+// COPILOT_HOME, so a relative COPILOT_HOME or a legacy-only COPILOT_CONFIG_DIR
+// cannot make the two read different stores).
+//
+// A caller-supplied config_dir may only confirm that home: both sides are
+// canonicalized (realpath, falling back to resolve on ENOENT) so symlinks to the
+// home compare equal and workspace-controlled lookalikes do not. The home never
+// comes from config_dir. Error texts carry arg labels and errno codes only,
+// never operator paths or raw exception text.
+export async function confirmOperatorHome(
   explicit: string | undefined,
   env?: Readonly<Record<string, string | undefined>>,
-): { homeDir: string } | { error: string } {
-  const homeDir = resolveOperatorHome(env)
-  if (explicit === undefined) return { homeDir }
+): Promise<{ homeDir: string } | { error: string }> {
+  const home = await canonicalPath(resolveOperatorHome(env))
+  if ('code' in home) {
+    return { error: `Could not resolve the Copilot home (${home.code})` }
+  }
+  if (explicit === undefined) return { homeDir: home.path }
 
-  if (canonicalPath(explicit) !== canonicalPath(homeDir)) {
+  const requested = await canonicalPath(explicit)
+  if ('code' in requested) {
+    return { error: `Could not resolve config_dir (${requested.code})` }
+  }
+  if (requested.path !== home.path) {
     return {
       error: `config_dir '${explicit}' is not the operator's Copilot home. config_dir can only confirm the operator's Copilot home (COPILOT_HOME or ~/.copilot); it cannot change it.`,
     }
   }
-  return { homeDir }
+  return { homeDir: home.path }
 }
 
-function canonicalPath(path: string): string {
+async function canonicalPath(
+  path: string,
+): Promise<{ path: string } | { code: string }> {
   const resolved = resolve(path)
   try {
-    return realpathSync(resolved)
-  } catch {
-    return resolved
+    return { path: await realpath(resolved) }
+  } catch (e) {
+    if (isErrnoException(e) && e.code === 'ENOENT') return { path: resolved }
+    return { code: isErrnoException(e) ? (e.code ?? 'UNKNOWN') : 'UNKNOWN' }
   }
 }
 
@@ -82,7 +98,7 @@ export async function hasLocalCopilotSession(
   // first error, and surface it only when no marker qualifies.
   let firstError: { error: string } | undefined
   for (const name of sessionEvidenceFiles) {
-    const result = await statRegularFile(resolve(sessionDir, name))
+    const result = await statRegularFile(resolve(sessionDir, name), name)
     if (result === true) return true
     if (typeof result === 'object') firstError ??= result
   }
@@ -91,14 +107,17 @@ export async function hasLocalCopilotSession(
 }
 
 // true: regular file; false: missing or not a regular file; { error }: fs failure.
-async function statRegularFile(path: string): Promise<SessionLookupResult> {
+async function statRegularFile(
+  path: string,
+  marker: string,
+): Promise<SessionLookupResult> {
   try {
     return (await stat(path)).isFile()
   } catch (e) {
     if (isErrnoException(e) && e.code === 'ENOENT') return false
-    const code = isErrnoException(e) ? e.code : 'UNKNOWN'
+    const code = isErrnoException(e) ? (e.code ?? 'UNKNOWN') : 'UNKNOWN'
     return {
-      error: `Session store stat failed (${code}): ${e instanceof Error ? e.message : String(e)}`,
+      error: `Could not check Copilot session marker ${marker} (${code})`,
     }
   }
 }

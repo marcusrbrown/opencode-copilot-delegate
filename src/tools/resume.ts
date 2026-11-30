@@ -6,12 +6,13 @@
  *   - Input validation (validateTargetId, validateAddDirs, validateCwd)
  *   - UUID preflight: checks the local session dir for events.jsonl (or session.db on older
  *     CLIs) before spawning; fs errors → structured { error }
- *   - Operator-only Copilot home: the child inherits the operator's env and the plugin
- *     sets no COPILOT_HOME/COPILOT_CONFIG_DIR override. The preflight looks up the
- *     operator home (COPILOT_HOME, legacy COPILOT_CONFIG_DIR, ~/.copilot). A caller
- *     `config_dir` can only confirm that home (canonical-path compare); any other
- *     value is rejected before spawn, so a caller cannot point the CLI at a
- *     workspace-controlled config (MCP servers, agents, auth).
+ *   - Operator-only Copilot home: the home is resolved from the operator's env only
+ *     (COPILOT_HOME, legacy COPILOT_CONFIG_DIR, ~/.copilot) to an absolute canonical
+ *     path. The preflight looks there and the child receives that same path as
+ *     COPILOT_HOME, so both read one store. A caller `config_dir` can only confirm
+ *     that home (canonical-path compare); any other value is rejected before spawn,
+ *     so a caller cannot point the CLI at a workspace-controlled config (MCP
+ *     servers, agents, auth).
  *   - Known-task add_dir reuse: if a prior task's copilotSessionId matches target_id,
  *     its captured addDirs are reused when the caller omits add_dir; inherited paths bypass
  *     explicit containment so multi-repo context from the prior task is preserved
@@ -101,6 +102,8 @@ export type LaunchResumeResult = { task_id: string } | { error: string }
 
 type ValidatedResumeInputs = {
   targetType: 'uuid' | 'name'
+  /** Absolute canonical operator home; passed to the child as COPILOT_HOME. */
+  homeDir: string
   resolvedAddDirs: string[] | undefined
   /** Inherited addDirs from a prior known task. */
   inheritedAddDirs: string[] | undefined
@@ -111,16 +114,19 @@ type ValidatedResumeInputs = {
 /**
  * Validate targetId and run UUID preflight if needed.
  * A caller `configDir` must match the operator's Copilot home or the call is
- * rejected before any spawn (all target types).
+ * rejected before any spawn (all target types). Returns the canonical operator
+ * home so the child can be pinned to the store the preflight checked.
  */
 async function validateTarget(
   targetId: string,
   configDir?: string,
-): Promise<{ type: 'uuid' | 'name'; value: string } | { error: string }> {
+): Promise<
+  { type: 'uuid' | 'name'; value: string; homeDir: string } | { error: string }
+> {
   const targetResult = validateTargetId(targetId)
   if ('error' in targetResult) return targetResult
 
-  const home = confirmOperatorHome(configDir)
+  const home = await confirmOperatorHome(configDir)
   if ('error' in home) return home
 
   if (targetResult.type === 'uuid') {
@@ -136,7 +142,7 @@ async function validateTarget(
     }
   }
 
-  return targetResult
+  return { ...targetResult, homeDir: home.homeDir }
 }
 
 /**
@@ -210,6 +216,7 @@ async function validateResumeInputs(
 
   return {
     targetType: targetResult.type,
+    homeDir: targetResult.homeDir,
     resolvedAddDirs: effectiveAddDirs,
     inheritedAddDirs,
     resolvedCwd: pathsResult.resolvedCwd,
@@ -250,7 +257,8 @@ export async function launchResume(
   const validated = await validateResumeInputs(opts)
   if ('error' in validated) return validated
 
-  const { targetType, resolvedAddDirs, resolvedCwd, cliArgs } = validated
+  const { targetType, homeDir, resolvedAddDirs, resolvedCwd, cliArgs } =
+    validated
   const effectiveCwd = resolvedCwd ?? directory
 
   const startedAt = Date.now()
@@ -260,6 +268,7 @@ export async function launchResume(
     spawnResult = spawnCopilot(cliArgs, {
       cwd: effectiveCwd,
       pidFilePath,
+      env: { COPILOT_HOME: homeDir },
     })
   } catch (error) {
     return {
@@ -374,7 +383,7 @@ export function createResumeTool(options: ResumeToolOptions) {
         .string()
         .optional()
         .describe(
-          'Confirm the operator-configured Copilot home. It must resolve to the same directory as that home (`COPILOT_HOME`, legacy `COPILOT_CONFIG_DIR`, or `~/.copilot`); any other value is rejected. It cannot change which home the spawned Copilot CLI uses. Rarely needed.',
+          'Confirm the operator-configured Copilot home. It must resolve to the same directory as that home (`COPILOT_HOME`, legacy `COPILOT_CONFIG_DIR`, or `~/.copilot`); any other value is rejected. It cannot change which home the spawned Copilot CLI uses; the child always gets the operator home as an absolute `COPILOT_HOME`. Rarely needed.',
         ),
     },
     async execute(args, ctx) {

@@ -13,6 +13,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -987,7 +988,9 @@ describe('UUID preflight filesystem errors', () => {
 describe('operator-only Copilot home', () => {
   type CaptureBin = { binDir: string; capturePath: string }
 
-  // Fake copilot that records the home-related env it was spawned with.
+  // Fake copilot that records the home-related env it was spawned with and
+  // behaves like the real CLI: it resumes only if the session exists in the
+  // store it effectively uses, $COPILOT_HOME/session-state/<uuid>/events.jsonl.
   // Its capture file only exists if the binary was invoked.
   function makeEnvCaptureBin(cwd: string): CaptureBin {
     const binDir = mkdtempSync(join(tmpdir(), 'resume-home-bin-'))
@@ -1001,8 +1004,18 @@ describe('operator-only Copilot home', () => {
   printf 'COPILOT_HOME=%s\\n' "\${COPILOT_HOME-UNSET}"
   printf 'COPILOT_CONFIG_DIR=%s\\n' "\${COPILOT_CONFIG_DIR-UNSET}"
 } > ${capturePath}
-printf '%s\\n' '{"type":"result","sessionId":"${VALID_UUID}","exitCode":0,"usage":{}}'
-exit 0
+resume_id=""
+for arg in "$@"; do
+  case "$arg" in
+    --resume=*) resume_id="\${arg#--resume=}" ;;
+  esac
+done
+if [ -f "$COPILOT_HOME/session-state/$resume_id/events.jsonl" ]; then
+  printf '%s\\n' '{"type":"result","sessionId":"${VALID_UUID}","exitCode":0,"usage":{}}'
+  exit 0
+fi
+echo "Error: No session, task, or name matched '$resume_id'" >&2
+exit 1
 `,
     )
     chmodSync(copilotPath, 0o755)
@@ -1025,24 +1038,26 @@ exit 0
     return cwd
   }
 
+  type RunOutcome = { result: ToolResultObject; envelope?: ToolResultObject }
+
   async function run(
     cwd: string,
     args: { target_id: string; config_dir?: string },
-  ): Promise<ToolResultObject> {
+  ): Promise<RunOutcome> {
     const tool = createResumeTool({ client: makeMockClient(), directory: cwd })
     const raw = await tool.execute(
       args,
       makeToolContext({ directory: cwd, worktree: cwd }),
     )
     const result = expectObject(raw)
-    if (typeof result.task_id === 'string') {
-      const { createOutputTool } = await import('../src/tools/output')
-      await createOutputTool().execute(
-        { task_id: result.task_id, block: true, timeout_ms: 5000 },
-        makeToolContext({ directory: cwd, worktree: cwd }),
-      )
-    }
-    return result
+    if (typeof result.task_id !== 'string') return { result }
+
+    const { createOutputTool } = await import('../src/tools/output')
+    const outputRaw = await createOutputTool().execute(
+      { task_id: result.task_id, block: true, timeout_ms: 5000 },
+      makeToolContext({ directory: cwd, worktree: cwd }),
+    )
+    return { result, envelope: expectObject(outputRaw) }
   }
 
   function readCapture(capturePath: string): Record<string, string> {
@@ -1064,7 +1079,7 @@ exit 0
     const otherHome = makeHome()
     process.env.COPILOT_HOME = operatorHome
 
-    const result = await run(cwd, {
+    const { result } = await run(cwd, {
       target_id: VALID_UUID,
       config_dir: otherHome,
     })
@@ -1081,7 +1096,7 @@ exit 0
     const otherHome = makeHome()
     process.env.COPILOT_HOME = operatorHome
 
-    const result = await run(cwd, {
+    const { result } = await run(cwd, {
       target_id: 'my-session',
       config_dir: otherHome,
     })
@@ -1097,7 +1112,7 @@ exit 0
     const operatorHome = makeHome()
     process.env.COPILOT_HOME = operatorHome
 
-    const result = await run(cwd, {
+    const { result } = await run(cwd, {
       target_id: VALID_UUID,
       config_dir: operatorHome,
     })
@@ -1117,56 +1132,124 @@ exit 0
     symlinkSync(operatorHome, link)
     process.env.COPILOT_HOME = operatorHome
 
-    const result = await run(cwd, { target_id: VALID_UUID, config_dir: link })
+    const { result } = await run(cwd, {
+      target_id: VALID_UUID,
+      config_dir: link,
+    })
 
     expect(result.error).toBeUndefined()
     expect(result.task_id).toMatch(/^cpl_/)
     expect(existsSync(capturePath)).toBe(true)
   })
 
-  it('sets no home env on the child and lets it inherit the operator COPILOT_HOME', async () => {
+  it('pins the child to the canonical operator home and sets no COPILOT_CONFIG_DIR', async () => {
     const cwd = makeCwd()
     const { capturePath } = makeEnvCaptureBin(cwd)
     const operatorHome = makeHome()
     process.env.COPILOT_HOME = operatorHome
 
-    const result = await run(cwd, {
+    const { result, envelope } = await run(cwd, {
       target_id: VALID_UUID,
       config_dir: operatorHome,
     })
     expect(result.task_id).toBeDefined()
+    expect(envelope?.status).toBe('complete')
 
     const captured = readCapture(capturePath)
-    expect(captured.COPILOT_HOME).toBe(operatorHome)
+    expect(captured.COPILOT_HOME).toBe(realpathSync(operatorHome))
     expect(captured.COPILOT_CONFIG_DIR).toBe('UNSET')
   })
 
-  it('sets no COPILOT_HOME on the child when only legacy COPILOT_CONFIG_DIR is set (preflight home == inherited home)', async () => {
+  it('resumes through the child when only legacy COPILOT_CONFIG_DIR is set', async () => {
     const cwd = makeCwd()
     const { capturePath } = makeEnvCaptureBin(cwd)
     const operatorHome = makeHome()
     process.env.COPILOT_CONFIG_DIR = operatorHome
 
-    const result = await run(cwd, { target_id: VALID_UUID })
+    const { result, envelope } = await run(cwd, { target_id: VALID_UUID })
     expect(result.error).toBeUndefined()
-    expect(result.task_id).toBeDefined()
+    // The child only finds the session if it was given COPILOT_HOME.
+    expect(envelope?.status).toBe('complete')
 
     const captured = readCapture(capturePath)
-    expect(captured.COPILOT_HOME).toBe('UNSET')
+    expect(captured.COPILOT_HOME).toBe(realpathSync(operatorHome))
     expect(captured.COPILOT_CONFIG_DIR).toBe(operatorHome)
   })
 
-  it('treats empty COPILOT_HOME as unset and falls through to COPILOT_CONFIG_DIR', async () => {
+  it('treats empty COPILOT_HOME as unset and resumes via COPILOT_CONFIG_DIR', async () => {
     const cwd = makeCwd()
     makeEnvCaptureBin(cwd)
     const operatorHome = makeHome()
     process.env.COPILOT_HOME = ''
     process.env.COPILOT_CONFIG_DIR = operatorHome
 
-    const result = await run(cwd, { target_id: VALID_UUID })
+    const { result, envelope } = await run(cwd, { target_id: VALID_UUID })
 
     expect(result.error).toBeUndefined()
-    expect(result.task_id).toBeDefined()
+    expect(envelope?.status).toBe('complete')
+  })
+
+  it('resumes with a relative COPILOT_HOME even when the resume cwd differs from process.cwd()', async () => {
+    const cwd = makeCwd()
+    const { capturePath } = makeEnvCaptureBin(cwd)
+    const parent = mkdtempSync(join(tmpdir(), 'resume-home-rel-'))
+    tempPaths.push(parent)
+    const relHome = join(parent, 'rel-home')
+    mkdirSync(join(relHome, 'session-state', VALID_UUID), { recursive: true })
+    writeFileSync(
+      join(relHome, 'session-state', VALID_UUID, 'events.jsonl'),
+      '',
+    )
+
+    const originalCwd = process.cwd()
+    process.chdir(parent)
+    try {
+      expect(realpathSync(process.cwd())).not.toBe(realpathSync(cwd))
+      process.env.COPILOT_HOME = 'rel-home'
+
+      const { result, envelope } = await run(cwd, { target_id: VALID_UUID })
+
+      expect(result.error).toBeUndefined()
+      expect(envelope?.status).toBe('complete')
+      expect(readCapture(capturePath).COPILOT_HOME).toBe(realpathSync(relHome))
+    } finally {
+      process.chdir(originalCwd)
+    }
+  })
+
+  it('reports marker stat failures with the marker name and errno only', async () => {
+    const cwd = makeCwd()
+    const { capturePath } = makeEnvCaptureBin(cwd)
+    const operatorHome = makeHome([])
+    symlinkSync(
+      'events.jsonl',
+      join(operatorHome, 'session-state', VALID_UUID, 'events.jsonl'),
+    )
+    process.env.COPILOT_HOME = operatorHome
+
+    const { result } = await run(cwd, { target_id: VALID_UUID })
+
+    expect(result.error).toBe(
+      'Could not check Copilot session marker events.jsonl (ELOOP)',
+    )
+    expect(existsSync(capturePath)).toBe(false)
+  })
+
+  it('returns a distinct error, not a mismatch, when config_dir cannot be resolved', async () => {
+    const cwd = makeCwd()
+    const { capturePath } = makeEnvCaptureBin(cwd)
+    const operatorHome = makeHome()
+    const loop = join(operatorHome, 'loop')
+    symlinkSync(loop, loop)
+    process.env.COPILOT_HOME = operatorHome
+
+    const { result } = await run(cwd, {
+      target_id: VALID_UUID,
+      config_dir: loop,
+    })
+
+    expect(result.error).toBe('Could not resolve config_dir (ELOOP)')
+    expect(existsSync(capturePath)).toBe(false)
   })
 })
 
