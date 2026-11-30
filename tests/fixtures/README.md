@@ -4,11 +4,11 @@ Captured from live `copilot` CLI output for testing the JSONL parser.
 
 ## Provenance
 
-| Fixture                                                     | CLI version | Capture date | Notes                                                                        |
-| ----------------------------------------------------------- | ----------- | ------------ | ---------------------------------------------------------------------------- |
-| `happy-path.jsonl`, `multi-tool.jsonl`, `model-error.jsonl` | 1.0.34      | 2026-04-23   | Original parser-test set; `--model` switching variants                       |
-| `connect-mismatch.jsonl`, `resume-mismatch.jsonl`           | 1.0.40      | 2026-05-02   | Continuity-feature research captures (Unit 3a)                               |
-| `*-1.0.116.jsonl`, `usage/*.json` (except synthetic)        | 1.0.116     | 2026-11-30   | Cost-and-controls probes; scrubbed with `scripts/probe-scrub.ts` (see below) |
+| Fixture                                                     | CLI version | Capture date | Notes                                                                                                                                                 |
+| ----------------------------------------------------------- | ----------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `happy-path.jsonl`, `multi-tool.jsonl`, `model-error.jsonl` | 1.0.34      | 2026-04-23   | Original parser-test set; `--model` switching variants                                                                                                |
+| `connect-mismatch.jsonl`, `resume-mismatch.jsonl`           | 1.0.40      | 2026-05-02   | Continuity-feature research captures (Unit 3a)                                                                                                        |
+| `*-1.0.116.jsonl`, `usage/*.json` (except synthetic)        | 1.0.116     | 2026-11-30   | Cost-and-controls probes; one-off probe script (since removed), scrubbed by hand and by script, guarded by `tests/fixtures-scrub.test.ts` (see below) |
 
 **Command patterns:**
 
@@ -41,7 +41,7 @@ Command: `copilot --resume=00000000-... --no-remote -p "noop" --output-format js
 
 ### CLI 1.0.116 probe captures (2026-11-30 UTC)
 
-Produced by `scripts/probe-copilot-cli.sh` against the pinned 1.0.116 binary (`--no-auto-update`, cold cache, isolated `COPILOT_HOME`), model `mai-code-1.1-flash` unless noted, prompt text "Reply with the word OK." or similar. Stdout was scrubbed with `scripts/probe-copilot-cli.sh scrub jsonl IN OUT`; usage reports with `scrub usage IN OUT`. Findings: [`docs/research/copilot-cli-1.0.116-live-probes-2026-11-29.md`](../../docs/research/copilot-cli-1.0.116-live-probes-2026-11-29.md).
+Produced by a one-off probe script (since removed) against the pinned 1.0.116 binary (`--no-auto-update`, cold cache, isolated `COPILOT_HOME`), model `mai-code-1.1-flash` unless noted, prompt text "Reply with the word OK." or similar. Captures were scrubbed by hand and by script, then re-checked; `tests/fixtures-scrub.test.ts` guards them. Findings and a re-probing checklist: [`docs/research/copilot-cli-1.0.116-live-probes-2026-11-29.md`](../../docs/research/copilot-cli-1.0.116-live-probes-2026-11-29.md).
 
 | Fixture                                | Probe                                                            | Exit | Notes                                                                                                                                               |
 | -------------------------------------- | ---------------------------------------------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -70,10 +70,10 @@ Stderr texts (paths scrubbed):
 
 - All paths under `$HOME` replaced with `$HOME` literal.
 - Session UUIDs and timestamps are left as-is (not PII) **in the 1.0.34 and 1.0.40 captures only**. `tests/fixtures-scrub.test.ts` allowlists those five files by name; do not add to that list.
-- Captures from 1.0.116 onward are scrubbed by `scripts/probe-scrub.ts` and checked by `tests/fixtures-scrub.test.ts` and `tests/probe-scrub.test.ts`. The JSONL scrubber is an **allowlist**: per event type it keeps only the `data` fields the tests need, and drops the rest. In particular:
-  - inherited local metadata is emptied: `session.skills_loaded`, `session.custom_agents_updated`, `session.mcp_servers_loaded`, plugin events, instruction text and `session.start.data.context` beyond `cwd`
+- Captures from 1.0.116 onward keep only the event fields the tests need, and `tests/fixtures-scrub.test.ts` guards them:
+  - inherited local metadata is emptied: `session.skills_loaded`, `session.custom_agents_updated`, `session.mcp_servers_loaded`, plugin events, instruction text, and `session.start.data.context` beyond `cwd`
   - prompt text (`user.message` `content` and `transformedContent`), completed tool `arguments`, and streamed tool input (`assistant.tool_call_delta.inputDelta`) are replaced with markers; partial tool output events are dropped
-  - session, event, message and request UUIDs become `00000000-0000-4000-8000-NNNNNNNNNNNN` (the session's own ID is always `...0001`); `call_*` tool-call IDs become `call_NNNN`; request IDs become `REQUEST_ID`
-  - strings that survive the allowlist still pass a safety net: token-shaped strings become `<token>`, e-mail addresses `<email>`, home and `/root` paths `$HOME`, the probe run directory `$PROBE_RUN`, and `/tmp`, `/var/folders` and `/private/var` paths `$TMP`
+  - assistant reply text is limited to the synthetic replies `OK`, `AGAIN`, `PINEAPPLE` (a magic word in a synthetic attachment written for the probe) and the empty string of a tool-call-only message
+  - session, event, message and request UUIDs are `00000000-0000-4000-8000-NNNNNNNNNNNN` placeholders (the session's own ID is always `...0001`); `call_*` tool-call IDs are `call_NNNN`; request IDs are `REQUEST_ID`
+  - home and scratch paths are `$HOME`, `$PROBE_RUN` or `$TMP`; no emails or token-shaped strings remain
   - opaque provider blobs (`apiCallId`, prompt-cache break state) are dropped
-  - re-running the scrubber over a committed fixture must leave it unchanged (`tests/probe-scrub.test.ts` checks this)
