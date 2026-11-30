@@ -1,4 +1,5 @@
 import { tool } from '../lib/tool'
+import { resolveCanonicalOperatorHome } from '../runtime/continuity-checks'
 import type { NotifyClient } from '../runtime/notify'
 import {
   attachCompletionPipeline,
@@ -11,6 +12,21 @@ import type { TaskState } from '../runtime/task-registry'
 import { createTask, getAllTasks } from '../runtime/task-registry'
 
 const MAX_CONCURRENT = 10
+
+function atCapacity(): boolean {
+  return (
+    getAllTasks().filter(
+      (task) => task.status === 'running' || task.status === 'cancelling',
+    ).length >= MAX_CONCURRENT
+  )
+}
+
+function capacityError(): string {
+  return JSON.stringify({
+    error:
+      'Concurrent delegation limit reached (10 running). Cancel or wait for existing tasks.',
+  })
+}
 
 type DelegateToolOptions = {
   client: NotifyClient
@@ -103,16 +119,16 @@ export function createDelegateTool(options: DelegateToolOptions) {
         ),
     },
     async execute(args, ctx) {
-      const runningCount = getAllTasks().filter(
-        (task) => task.status === 'running' || task.status === 'cancelling',
-      ).length
+      if (atCapacity()) return capacityError()
 
-      if (runningCount >= MAX_CONCURRENT) {
-        return JSON.stringify({
-          error:
-            'Concurrent delegation limit reached (10 running). Cancel or wait for existing tasks.',
-        })
-      }
+      // Same absolute canonical home as copilot_resume, from operator env only,
+      // so a delegated session is always findable by a later resume.
+      const home = await resolveCanonicalOperatorHome()
+      if ('error' in home) return JSON.stringify({ error: home.error })
+
+      // The await above may have let other launches take the last slot.
+      // Re-check with no await before spawn and task registration.
+      if (atCapacity()) return capacityError()
 
       const cliArgs = [
         '-p',
@@ -144,6 +160,7 @@ export function createDelegateTool(options: DelegateToolOptions) {
         spawnResult = spawnCopilot(cliArgs, {
           cwd: options.directory,
           pidFilePath: options.pidFilePath,
+          env: { COPILOT_HOME: home.homeDir },
         })
         const { taskId: spawnTaskId, ...spawnFields } = spawnResult
 

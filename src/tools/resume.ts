@@ -12,7 +12,8 @@
  *     COPILOT_HOME, so both read one store. A caller `config_dir` can only confirm
  *     that home (canonical-path compare); any other value is rejected before spawn,
  *     so a caller cannot point the CLI at a workspace-controlled config (MCP
- *     servers, agents, auth).
+ *     servers, agents, auth). copilot_delegate resolves and passes the same home, so
+ *     delegated sessions are always reachable from resume.
  *   - Known-task add_dir reuse: if a prior task's copilotSessionId matches target_id,
  *     its captured addDirs are reused when the caller omits add_dir; inherited paths bypass
  *     explicit containment so multi-repo context from the prior task is preserved
@@ -59,6 +60,21 @@ import { createTask, deleteTask, getAllTasks } from '../runtime/task-registry'
 
 const MAX_CONCURRENT = 10
 
+function atCapacity(): boolean {
+  return (
+    getAllTasks().filter(
+      (task) => task.status === 'running' || task.status === 'cancelling',
+    ).length >= MAX_CONCURRENT
+  )
+}
+
+function capacityError(): { error: string } {
+  return {
+    error:
+      'Concurrent delegation limit reached (10 running). Cancel or wait for existing tasks.',
+  }
+}
+
 function appendRepeatedFlag(
   args: string[],
   flag: string,
@@ -96,6 +112,8 @@ export type LaunchResumeOptions = {
    * with the subprocess exit instead of a wall-clock timer.
    */
   failureWindowMs?: number
+  /** Test seam: replaces home resolution/confirmation (defaults to confirmOperatorHome). */
+  confirmHome?: typeof confirmOperatorHome
 }
 
 export type LaunchResumeResult = { task_id: string } | { error: string }
@@ -120,13 +138,14 @@ type ValidatedResumeInputs = {
 async function validateTarget(
   targetId: string,
   configDir?: string,
+  confirmHome: typeof confirmOperatorHome = confirmOperatorHome,
 ): Promise<
   { type: 'uuid' | 'name'; value: string; homeDir: string } | { error: string }
 > {
   const targetResult = validateTargetId(targetId)
   if ('error' in targetResult) return targetResult
 
-  const home = await confirmOperatorHome(configDir)
+  const home = await confirmHome(configDir)
   if ('error' in home) return home
 
   if (targetResult.type === 'uuid') {
@@ -184,7 +203,11 @@ async function validateResumeInputs(
 ): Promise<ValidatedResumeInputs | { error: string }> {
   const { directory, targetId, configDir } = opts
 
-  const targetResult = await validateTarget(targetId, configDir)
+  const targetResult = await validateTarget(
+    targetId,
+    configDir,
+    opts.confirmHome,
+  )
   if ('error' in targetResult) return targetResult
 
   // Reuse captured addDirs from a prior task when the caller omits them or passes [].
@@ -244,18 +267,15 @@ export async function launchResume(
 ): Promise<LaunchResumeResult> {
   const { client, directory, sessionID, pidFilePath } = opts
 
-  const runningCount = getAllTasks().filter(
-    (task) => task.status === 'running' || task.status === 'cancelling',
-  ).length
-  if (runningCount >= MAX_CONCURRENT) {
-    return {
-      error:
-        'Concurrent delegation limit reached (10 running). Cancel or wait for existing tasks.',
-    }
-  }
+  if (atCapacity()) return capacityError()
 
   const validated = await validateResumeInputs(opts)
   if ('error' in validated) return validated
+
+  // Validation awaits (home resolution, preflight); other launches may have
+  // taken the last slot meanwhile. Re-check with no await before spawn and task
+  // registration so the cap cannot be exceeded.
+  if (atCapacity()) return capacityError()
 
   const { targetType, homeDir, resolvedAddDirs, resolvedCwd, cliArgs } =
     validated

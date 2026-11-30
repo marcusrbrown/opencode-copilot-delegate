@@ -25,8 +25,10 @@ import type { PluginInput } from '@opencode-ai/plugin'
 import type { ToolContext } from '@opencode-ai/plugin/tool'
 import { serverV1 } from '../src/hosts/v1'
 import { _resetPluginSingleton } from '../src/runtime/plugin-singleton'
-import { cleanupAll } from '../src/runtime/task-registry'
-import { createResumeTool } from '../src/tools/resume'
+import { spawnCopilot } from '../src/runtime/subprocess'
+import { cleanupAll, createTask } from '../src/runtime/task-registry'
+import { createDelegateTool } from '../src/tools/delegate'
+import { createResumeTool, launchResume } from '../src/tools/resume'
 import { overrideEnv } from './helpers/env'
 
 type ToolResultObject = Record<string, unknown>
@@ -1085,7 +1087,8 @@ exit 1
     })
 
     expect(result.task_id).toBeUndefined()
-    expect(result.error).toEqual(expect.stringContaining(otherHome))
+    expect(result.error).toEqual(expect.stringContaining('config_dir'))
+    expect(String(result.error)).not.toContain(otherHome)
     expect(existsSync(capturePath)).toBe(false)
   })
 
@@ -1102,7 +1105,8 @@ exit 1
     })
 
     expect(result.task_id).toBeUndefined()
-    expect(result.error).toEqual(expect.stringContaining(otherHome))
+    expect(result.error).toEqual(expect.stringContaining('config_dir'))
+    expect(String(result.error)).not.toContain(otherHome)
     expect(existsSync(capturePath)).toBe(false)
   })
 
@@ -1250,6 +1254,237 @@ exit 1
 
     expect(result.error).toBe('Could not resolve config_dir (ELOOP)')
     expect(existsSync(capturePath)).toBe(false)
+  })
+})
+
+describe('delegate and resume share one Copilot home', () => {
+  // Fake copilot with a real session store at $COPILOT_HOME/session-state.
+  //   -p ...           (delegate) creates session VALID_UUID, emits its result
+  //   --resume=<uuid>  resumes only if that session exists in the store
+  //   --resume=<name>  resumes if any session exists in the store
+  function makeSessionStoreBin(): string {
+    const binDir = mkdtempSync(join(tmpdir(), 'resume-store-bin-'))
+    tempPaths.push(binDir)
+    const copilotPath = join(binDir, 'copilot')
+    writeFileSync(
+      copilotPath,
+      `#!/usr/bin/env bash
+mode=""
+target=""
+for arg in "$@"; do
+  case "$arg" in
+    -p) mode="delegate" ;;
+    --resume=*) mode="resume"; target="\${arg#--resume=}" ;;
+  esac
+done
+result() {
+  printf '%s\\n' '{"type":"result","sessionId":"${VALID_UUID}","exitCode":0,"usage":{}}'
+}
+if [ "$mode" = "delegate" ]; then
+  mkdir -p "$COPILOT_HOME/session-state/${VALID_UUID}"
+  : > "$COPILOT_HOME/session-state/${VALID_UUID}/events.jsonl"
+  result
+  exit 0
+fi
+if [ -f "$COPILOT_HOME/session-state/$target/events.jsonl" ] || \\
+   { [ "$target" = "my-session" ] && ls "$COPILOT_HOME"/session-state/*/events.jsonl >/dev/null 2>&1; }; then
+  result
+  exit 0
+fi
+echo "Error: No session, task, or name matched '$target'" >&2
+exit 1
+`,
+    )
+    chmodSync(copilotPath, 0o755)
+    return binDir
+  }
+
+  async function blockForOutput(
+    taskId: string,
+    cwd: string,
+  ): Promise<ToolResultObject> {
+    const { createOutputTool } = await import('../src/tools/output')
+    const raw = await createOutputTool().execute(
+      { task_id: taskId, block: true, timeout_ms: 5000 },
+      makeToolContext({ directory: cwd, worktree: cwd }),
+    )
+    return expectObject(raw)
+  }
+
+  it('resumes a delegated session (UUID and name) under a relative COPILOT_HOME when OpenCode cwd differs from the workspace cwd', async () => {
+    const binDir = makeSessionStoreBin()
+    process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+    const openCodeCwd = mkdtempSync(join(tmpdir(), 'resume-rt-opencode-'))
+    const workspace = mkdtempSync(join(tmpdir(), 'resume-rt-workspace-'))
+    tempPaths.push(openCodeCwd, workspace)
+
+    const originalCwd = process.cwd()
+    process.chdir(openCodeCwd)
+    try {
+      process.env.COPILOT_HOME = 'rel-home'
+      const ctx = makeToolContext({ directory: workspace, worktree: workspace })
+
+      const delegate = createDelegateTool({
+        client: makeMockClient(),
+        description: '',
+        directory: workspace,
+      })
+      const delegated = expectObject(
+        await delegate.execute({ prompt: 'make a session' }, ctx),
+      )
+      expect(delegated.error).toBeUndefined()
+      const delegatedEnvelope = await blockForOutput(
+        delegated.task_id as string,
+        workspace,
+      )
+      expect(delegatedEnvelope.status).toBe('complete')
+
+      // The session store lives under OpenCode's cwd, not the workspace.
+      expect(
+        existsSync(
+          join(
+            openCodeCwd,
+            'rel-home',
+            'session-state',
+            VALID_UUID,
+            'events.jsonl',
+          ),
+        ),
+      ).toBe(true)
+      expect(existsSync(join(workspace, 'rel-home'))).toBe(false)
+
+      const resume = createResumeTool({
+        client: makeMockClient(),
+        directory: workspace,
+      })
+      for (const target of [VALID_UUID, 'my-session']) {
+        const resumed = expectObject(
+          await resume.execute({ target_id: target }, ctx),
+        )
+        expect(resumed.error).toBeUndefined()
+        const envelope = await blockForOutput(
+          resumed.task_id as string,
+          workspace,
+        )
+        expect(envelope.status).toBe('complete')
+      }
+    } finally {
+      process.chdir(originalCwd)
+    }
+  })
+
+  function fillSlots(count: number, cwd: string): Array<{ taskId: string }> {
+    const slow = makeLongRunningResumeBin(30_000)
+    const tasks: Array<{ taskId: string }> = []
+    for (let i = 0; i < count; i++) {
+      const spawnResult = spawnCopilot(['--output-format', 'json'], {
+        cwd,
+        env: { PATH: `${slow.binDir}:${process.env.PATH ?? ''}` },
+      })
+      createTask(
+        {
+          ...spawnResult,
+          parentSessionID: 'cap-fill',
+          startedAt: Date.now(),
+          args: [],
+          cwd,
+          origin: 'spawn',
+        },
+        spawnResult.taskId,
+      )
+      tasks.push({ taskId: spawnResult.taskId })
+    }
+    return tasks
+  }
+
+  async function abortTasks(tasks: Array<{ taskId: string }>): Promise<void> {
+    const { getAllTasks } = await import('../src/runtime/task-registry')
+    for (const t of tasks) {
+      getAllTasks()
+        .find((x) => x.taskId === t.taskId)
+        ?.abortController.abort()
+    }
+  }
+
+  it('re-checks the task cap after home validation so a resume cannot take an already-filled last slot', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'resume-race-'))
+    tempPaths.push(cwd)
+    const markerPath = join(cwd, 'bin-ran.txt')
+    const binDir = mkdtempSync(join(tmpdir(), 'resume-race-bin-'))
+    tempPaths.push(binDir)
+    writeFileSync(
+      join(binDir, 'copilot'),
+      `#!/usr/bin/env bash\n: > ${markerPath}\nexit 0\n`,
+    )
+    chmodSync(join(binDir, 'copilot'), 0o755)
+    process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+
+    const filled: Array<{ taskId: string }> = fillSlots(9, cwd)
+    try {
+      let release: () => void = () => {}
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      // Holds the resume inside home validation, after its first cap check.
+      const pending = launchResume({
+        client: makeMockClient(),
+        directory: cwd,
+        sessionID: 'race-session',
+        targetId: 'my-session',
+        confirmHome: async () => {
+          await gate
+          return { homeDir: cwd }
+        },
+      })
+
+      // Another request takes the last slot while the resume is held.
+      filled.push(...fillSlots(1, cwd))
+      release()
+
+      const result = await pending
+      expect(result).toEqual({
+        error:
+          'Concurrent delegation limit reached (10 running). Cancel or wait for existing tasks.',
+      })
+      expect(existsSync(markerPath)).toBe(false)
+    } finally {
+      await abortTasks(filled)
+    }
+  })
+
+  it('never exceeds the cap when delegates race through home resolution', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'delegate-race-'))
+    tempPaths.push(cwd)
+    const { binDir } = makeLongRunningResumeBin(30_000)
+    process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+    process.env.COPILOT_HOME = cwd
+
+    const delegate = createDelegateTool({
+      client: makeMockClient(),
+      description: '',
+      directory: cwd,
+    })
+    const ctx = makeToolContext({ directory: cwd, worktree: cwd })
+    const results = (
+      await Promise.all(
+        Array.from({ length: 11 }, () =>
+          delegate.execute({ prompt: 'race' }, ctx),
+        ),
+      )
+    ).map(expectObject)
+
+    try {
+      expect(results.filter((r) => typeof r.task_id === 'string')).toHaveLength(
+        10,
+      )
+      expect(results.filter((r) => typeof r.error === 'string')).toHaveLength(1)
+    } finally {
+      await abortTasks(
+        results.flatMap((r) =>
+          typeof r.task_id === 'string' ? [{ taskId: r.task_id }] : [],
+        ),
+      )
+    }
   })
 })
 

@@ -1,6 +1,6 @@
 import { realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { isAbsolute, join, resolve, sep } from 'node:path'
 import { isErrnoException } from '../lib/errno'
 
 const copilotSessionUuidPattern =
@@ -15,58 +15,74 @@ export function normalizeContinuityError(stderr: string): string | null {
   return `No session, task, or name matched '${match[1]}'`
 }
 
-// The operator's Copilot home: the directory the spawned CLI will actually use,
-// because the child inherits the operator's env unchanged. Copilot CLI reads
-// COPILOT_HOME; COPILOT_CONFIG_DIR is a legacy fallback. Empty values count as
-// unset. Callers can never change this: the plugin sets no home env on the child.
-export function resolveOperatorHome(
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): string {
-  return resolve(
+type HomeEnv = Readonly<Record<string, string | undefined>>
+
+// The operator's Copilot home as an absolute path: COPILOT_HOME, then legacy
+// COPILOT_CONFIG_DIR (the CLI ignores it, so the plugin always forwards the
+// resolved value as COPILOT_HOME), then ~/.copilot. Empty values count as unset.
+// A relative value is joined against this process's cwd (OpenCode's), not
+// normalized: `..` is left for realpath to resolve the way the kernel would.
+export function resolveOperatorHome(env: HomeEnv = process.env): string {
+  return absoluteUnnormalized(
     env.COPILOT_HOME || env.COPILOT_CONFIG_DIR || join(homedir(), '.copilot'),
   )
 }
 
-// Resolves the operator's Copilot home to the absolute, canonical path that both
-// the preflight and the child must use (the plugin passes it to the child as
-// COPILOT_HOME, so a relative COPILOT_HOME or a legacy-only COPILOT_CONFIG_DIR
-// cannot make the two read different stores).
-//
-// A caller-supplied config_dir may only confirm that home: both sides are
-// canonicalized (realpath, falling back to resolve on ENOENT) so symlinks to the
-// home compare equal and workspace-controlled lookalikes do not. The home never
-// comes from config_dir. Error texts carry arg labels and errno codes only,
-// never operator paths or raw exception text.
-export async function confirmOperatorHome(
-  explicit: string | undefined,
-  env?: Readonly<Record<string, string | undefined>>,
+function absoluteUnnormalized(path: string): string {
+  return isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`
+}
+
+// The operator home as the absolute, canonical path that every spawn must use
+// (passed to the child as COPILOT_HOME) and the preflight must read, so
+// copilot_delegate, copilot_resume and the preflight share one store even when
+// COPILOT_HOME is relative or only legacy COPILOT_CONFIG_DIR is set. The home
+// never comes from a tool argument. Error texts carry arg labels and errno codes
+// only, never paths or raw exception text.
+export async function resolveCanonicalOperatorHome(
+  env?: HomeEnv,
 ): Promise<{ homeDir: string } | { error: string }> {
   const home = await canonicalPath(resolveOperatorHome(env))
   if ('code' in home) {
     return { error: `Could not resolve the Copilot home (${home.code})` }
   }
-  if (explicit === undefined) return { homeDir: home.path }
+  return { homeDir: home.path }
+}
+
+// A caller-supplied config_dir may only confirm the operator home: both sides
+// are canonicalized (realpath, falling back to resolve on ENOENT) so symlinks to
+// the home compare equal and workspace-controlled lookalikes do not.
+export async function confirmOperatorHome(
+  explicit: string | undefined,
+  env?: HomeEnv,
+): Promise<{ homeDir: string } | { error: string }> {
+  const home = await resolveCanonicalOperatorHome(env)
+  if ('error' in home || explicit === undefined) return home
 
   const requested = await canonicalPath(explicit)
   if ('code' in requested) {
     return { error: `Could not resolve config_dir (${requested.code})` }
   }
-  if (requested.path !== home.path) {
+  if (requested.path !== home.homeDir) {
+    // Deliberately does not echo the supplied path.
     return {
-      error: `config_dir '${explicit}' is not the operator's Copilot home. config_dir can only confirm the operator's Copilot home (COPILOT_HOME or ~/.copilot); it cannot change it.`,
+      error:
+        "config_dir is not the operator's Copilot home. config_dir can only confirm the operator's Copilot home (COPILOT_HOME or ~/.copilot); it cannot change it.",
     }
   }
-  return { homeDir: home.path }
+  return home
 }
 
+// realpath of the absolute, unnormalized path, so `..` after a symlink follows
+// the symlink like the kernel does. Only ENOENT falls back to a lexical resolve.
 async function canonicalPath(
   path: string,
 ): Promise<{ path: string } | { code: string }> {
-  const resolved = resolve(path)
   try {
-    return { path: await realpath(resolved) }
+    return { path: await realpath(absoluteUnnormalized(path)) }
   } catch (e) {
-    if (isErrnoException(e) && e.code === 'ENOENT') return { path: resolved }
+    if (isErrnoException(e) && e.code === 'ENOENT') {
+      return { path: resolve(absoluteUnnormalized(path)) }
+    }
     return { code: isErrnoException(e) ? (e.code ?? 'UNKNOWN') : 'UNKNOWN' }
   }
 }

@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import {
   confirmOperatorHome,
   hasLocalCopilotSession,
@@ -123,13 +123,16 @@ describe('continuity-checks', () => {
       }
     })
 
-    it('should reject a different config_dir and name only the caller path', async () => {
+    it('should reject a different config_dir without echoing any path', async () => {
       const home = makeTempDir()
       const other = makeTempDir()
       try {
         const result = await confirmOperatorHome(other, { COPILOT_HOME: home })
-        expect(result).toMatchObject({ error: expect.stringContaining(other) })
+        expect(result).toHaveProperty('error')
+        // The supplied path (and the operator home) are never echoed.
+        expect(JSON.stringify(result)).not.toContain(other)
         expect(JSON.stringify(result)).not.toContain(home)
+        expect(JSON.stringify(result)).not.toContain(basename(other))
       } finally {
         rmSync(home, { recursive: true, force: true })
         rmSync(other, { recursive: true, force: true })
@@ -145,6 +148,41 @@ describe('continuity-checks', () => {
         expect(result).toHaveProperty('error')
       } finally {
         rmSync(home, { recursive: true, force: true })
+      }
+    })
+
+    it('should resolve .. through a symlink the way the kernel does', async () => {
+      // root/link -> root/real/sub, so root/link/.. is root/real (not root).
+      const root = makeTempDir()
+      const home = join(root, 'real')
+      mkdirSync(join(home, 'sub'), { recursive: true })
+      symlinkSync(join(home, 'sub'), join(root, 'link'))
+      try {
+        await expect(
+          confirmOperatorHome(`${root}/link/..`, { COPILOT_HOME: home }),
+        ).resolves.toEqual({ homeDir: realpathSync(home) })
+        // A lexical resolve would collapse this to root, which is not the home.
+        const lexical = await confirmOperatorHome(root, { COPILOT_HOME: home })
+        expect(lexical).toHaveProperty('error')
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+
+    it('should resolve a relative COPILOT_HOME with .. through a symlink the way the kernel does', async () => {
+      const root = makeTempDir()
+      const home = join(root, 'real')
+      mkdirSync(join(home, 'sub'), { recursive: true })
+      symlinkSync(join(home, 'sub'), join(root, 'link'))
+      const originalCwd = process.cwd()
+      process.chdir(root)
+      try {
+        await expect(
+          confirmOperatorHome(undefined, { COPILOT_HOME: 'link/..' }),
+        ).resolves.toEqual({ homeDir: realpathSync(home) })
+      } finally {
+        process.chdir(originalCwd)
+        rmSync(root, { recursive: true, force: true })
       }
     })
 
