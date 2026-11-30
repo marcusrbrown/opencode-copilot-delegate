@@ -140,9 +140,17 @@ function eventRules(event: JsonObject): string[] {
   return rules
 }
 
-/** Check one non-legacy JSONL file. Reply deltas are joined per message ID. */
-function checkJsonl(file: string, text: string): Diagnostic[] {
+type Scan = { diagnostics: Diagnostic[]; events: JsonObject[] }
+
+/**
+ * Check one non-legacy JSONL file. Reply deltas are joined per message ID. Every
+ * parse goes through here and never surfaces the parser's error message, which can
+ * quote the rejected input. The parsed events are returned so coverage checks reuse
+ * this path instead of parsing the files again.
+ */
+function checkJsonl(file: string, text: string): Scan {
   const out: Diagnostic[] = []
+  const events: JsonObject[] = []
   const deltas = new Map<string, { text: string; line: number }>()
   text.split('\n').forEach((raw, index) => {
     if (raw.length === 0) return
@@ -158,6 +166,7 @@ function checkJsonl(file: string, text: string): Diagnostic[] {
       out.push({ file, line, rule: 'invalid-json' })
       return
     }
+    events.push(event)
     for (const rule of eventRules(event)) out.push({ file, line, rule })
     if (event.type === 'assistant.message_delta' && isRecord(event.data)) {
       const id = String(event.data.messageId)
@@ -173,12 +182,13 @@ function checkJsonl(file: string, text: string): Diagnostic[] {
       out.push({ file, line: joined.line, rule: 'reply-text' })
     }
   }
-  return out
+  return { diagnostics: out, events }
 }
 
 /** Scan a fixtures directory. Legacy files are exempt except for the token rule. */
-function scanFixtures(dir: string, legacy: ReadonlySet<string>): Diagnostic[] {
+function scanFixturesDetailed(dir: string, legacy: ReadonlySet<string>): Scan {
   const out: Diagnostic[] = []
+  const events: JsonObject[] = []
   for (const full of listFiles(dir)) {
     const file = relative(dir, full)
     const text = readFileSync(full, 'utf-8')
@@ -194,7 +204,11 @@ function scanFixtures(dir: string, legacy: ReadonlySet<string>): Diagnostic[] {
         out.push({ file, line: index + 1, rule })
       }
     })
-    if (file.endsWith('.jsonl')) out.push(...checkJsonl(file, text))
+    if (file.endsWith('.jsonl')) {
+      const scanned = checkJsonl(file, text)
+      out.push(...scanned.diagnostics)
+      events.push(...scanned.events)
+    }
     if (file.startsWith(`usage${'/'}`) && file.endsWith('.json')) {
       try {
         JSON.parse(text)
@@ -203,7 +217,26 @@ function scanFixtures(dir: string, legacy: ReadonlySet<string>): Diagnostic[] {
       }
     }
   }
-  return out
+  return { diagnostics: out, events }
+}
+
+function scanFixtures(dir: string, legacy: ReadonlySet<string>): Diagnostic[] {
+  return scanFixturesDetailed(dir, legacy).diagnostics
+}
+
+/** Event types seen in the scan, plus assistant messages that carry tool requests. */
+function coverage(events: readonly JsonObject[]): {
+  types: Set<unknown>
+  withToolRequests: number
+} {
+  const withToolRequests = events.filter(
+    (e) =>
+      e.type === 'assistant.message' &&
+      isRecord(e.data) &&
+      Array.isArray(e.data.toolRequests) &&
+      e.data.toolRequests.length > 0,
+  ).length
+  return { types: new Set(events.map((e) => e.type)), withToolRequests }
 }
 
 describe('fixture privacy guard (committed fixtures)', () => {
@@ -228,14 +261,10 @@ describe('fixture privacy guard (committed fixtures)', () => {
   })
 
   it('exercises each structured rule on real captures (the checks are not vacuous)', () => {
-    const events = checked
-      .flatMap((f) =>
-        readFileSync(join(fixturesDir, f), 'utf-8')
-          .split('\n')
-          .filter((l) => l.length > 0),
-      )
-      .map((l) => JSON.parse(l) as JsonObject)
-    const types = new Set(events.map((e) => e.type))
+    // Coverage comes from the same guarded parse the rules use; no second JSON.parse.
+    const { types, withToolRequests } = coverage(
+      scanFixturesDetailed(fixturesDir, LEGACY_FIXTURES).events,
+    )
     for (const type of [
       'user.message',
       'assistant.message',
@@ -248,14 +277,7 @@ describe('fixture privacy guard (committed fixtures)', () => {
     ]) {
       expect(types.has(type), type).toBe(true)
     }
-    const withRequests = events.filter(
-      (e) =>
-        e.type === 'assistant.message' &&
-        isRecord(e.data) &&
-        Array.isArray(e.data.toolRequests) &&
-        e.data.toolRequests.length > 0,
-    )
-    expect(withRequests.length).toBeGreaterThan(0)
+    expect(withToolRequests).toBeGreaterThan(0)
   })
 })
 
@@ -434,15 +456,29 @@ describe('fixture privacy guard (synthetic negative cases)', () => {
     ])
   })
 
-  it('reports invalid JSON in a non-legacy capture by line, without its content', () => {
+  it('reports invalid JSON by line and never echoes the rejected input, in scanning or coverage', () => {
+    const sentinel = 'SENTINEL-REJECTED-INPUT'
     const dir = tempFixtures({
-      'bad-1.0.200.jsonl': `${JSON.stringify({ type: 'result' })}\nnot json SECRET\n`,
+      'bad-1.0.200.jsonl': `${JSON.stringify({ type: 'result' })}\n{"type": ${sentinel}\n`,
     })
 
-    const diagnostics = scanFixtures(dir, LEGACY_FIXTURES)
+    let scan: Scan | undefined
+    let thrown = ''
+    try {
+      scan = scanFixturesDetailed(dir, LEGACY_FIXTURES)
+      coverage(scan.events)
+    } catch (error) {
+      thrown = String(error)
+    }
 
-    expect(diagnostics).toEqual([
+    expect(thrown).toBe('')
+    expect(scan?.diagnostics).toEqual([
       { file: 'bad-1.0.200.jsonl', line: 2, rule: 'invalid-json' },
     ])
+    // Only the parsable line reaches coverage; the malformed one contributes nothing.
+    expect(scan?.events).toEqual([{ type: 'result' }])
+    expect(JSON.stringify(scan?.diagnostics)).not.toContain(sentinel)
+    expect(JSON.stringify(scan?.events)).not.toContain(sentinel)
+    expect(thrown).not.toContain(sentinel)
   })
 })

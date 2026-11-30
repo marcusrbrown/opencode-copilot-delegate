@@ -355,7 +355,11 @@ describe('parseJsonlLine', () => {
       const messages = events.filter((e) => e.type === 'message')
       const usage = events.filter((e) => e.type === 'usage')
       expect(messages).toHaveLength(1)
-      expect(messages[0]?.data.content).toBe('OK')
+      // Predicates keep raw capture text out of failure output.
+      expect(
+        messages[0]?.data.content === 'OK',
+        'reply is the synthetic OK',
+      ).toBe(true)
       expect(messages[0]?.data.toolRequests).toEqual([])
       expect(usage).toHaveLength(1)
 
@@ -403,8 +407,13 @@ describe('parseJsonlLine', () => {
       // Then session.error is surfaced as an error event with its message
       const errors = events.filter((e) => e.type === 'error')
       expect(errors).toHaveLength(1)
-      expect(errors[0]?.data.errorType).toBe('query')
-      expect(String(errors[0]?.data.message)).toContain('is not available')
+      expect(errors[0]?.data.errorType === 'query', 'error type is query').toBe(
+        true,
+      )
+      expect(
+        String(errors[0]?.data.message).includes('is not available'),
+        'error message says the model is not available',
+      ).toBe(true)
 
       // And the run still ends with a result event carrying the failing exit code
       const usage = events.filter((e) => e.type === 'usage')
@@ -447,7 +456,10 @@ describe('parseJsonlLine', () => {
         | { attachments?: { displayName?: string }[] }
         | undefined
       expect(user?.type).toBe('unknown')
-      expect(data?.attachments?.[0]?.displayName).toBe('probe.pdf')
+      expect(
+        data?.attachments?.[0]?.displayName === 'probe.pdf',
+        'attachment is probe.pdf',
+      ).toBe(true)
     })
   })
 })

@@ -112,7 +112,7 @@ The capability doc `docs/research/copilot-cli-capabilities-2026-04-27.md` is sta
 - AE3. **Covers R7, R8.** Given a delegation whose Copilot process exits before creating its session, when the user checks `copilot_output`, the result carries the session ID and says the session isn't resumable.
 - AE4. **Covers R11.** Given a delegation cancelled before Copilot wrote its usage report, when the user checks `copilot_output`, the result says usage is unavailable and reports no zero values.
 - AE5. **Covers R15.** Given three finished delegations, one of which crashed without usage, when the user opens `/copilot-status`, the title total sums the two with usage and notes that one task has no usage.
-- AE6. **Covers R12, R13.** Given a delegation capped at 30 that Copilot stops at the cap, `copilot_output`, `/copilot-status` and the completion notice each say it stopped at its 30-credit cap, not only that it failed.
+- AE6. **Covers R12, R13.** Given a failed delegation that had a 30-credit cap set and whose complete AI-credit spend is at or above 30, `copilot_output`, `/copilot-status` and the completion notice each show the generic failure plus a note that the cap may have been reached, not a definitive cap-stop message.
 - AE7. **Covers R14.** Given a finished task in `/copilot-status`, when the user selects it, a detail view opens with its breakdown and session ID. Selecting a running task opens the cancel confirmation as before.
 - AE8. **Covers R18.** Given a usage file left by a process that was killed, when OpenCode starts the plugin again, the file is removed. A file that belongs to another live plugin process stays.
 
