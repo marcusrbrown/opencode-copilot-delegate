@@ -336,4 +336,118 @@ describe('parseJsonlLine', () => {
       expect(unknowns.length).toBeGreaterThan(0)
     })
   })
+
+  describe('Copilot CLI 1.0.116 live captures', () => {
+    const parseFixture = (name: string): ParsedEvent[] =>
+      readFileSync(join(fixturesDir, name), 'utf-8')
+        .split('\n')
+        .filter((l) => l.trim().length > 0)
+        .map((l) => parseJsonlLine(l))
+
+    it('parses a normal run into one message and one usage event', () => {
+      // Given the live capture of a successful `-p` run
+      const events = parseFixture('normal-run-1.0.116.jsonl')
+
+      // Then every line is valid JSON (no malformed fragments)
+      expect(events.every((e) => Object.keys(e.raw).length > 0)).toBe(true)
+
+      // And the envelope-relevant events are present exactly once
+      const messages = events.filter((e) => e.type === 'message')
+      const usage = events.filter((e) => e.type === 'usage')
+      expect(messages).toHaveLength(1)
+      expect(messages[0]?.data.content).toBe('OK')
+      expect(messages[0]?.data.toolRequests).toEqual([])
+      expect(usage).toHaveLength(1)
+
+      // And `result` is the last event and carries the fields the envelope reads
+      expect(events.at(-1)?.type).toBe('usage')
+      expect(usage[0]?.data.exitCode).toBe(0)
+      expect(typeof usage[0]?.data.sessionId).toBe('string')
+      expect(usage[0]?.data.usage).toMatchObject({
+        premiumRequests: 0.25,
+        totalApiDurationMs: expect.any(Number),
+        sessionDurationMs: expect.any(Number),
+      })
+    })
+
+    it('carries the session ID on session.start as well as on result', () => {
+      // Given a normal run
+      const events = parseFixture('normal-run-1.0.116.jsonl')
+
+      // When comparing the first event with the result event
+      const start = events[0]
+      const result = events.find((e) => e.type === 'usage')
+
+      // Then session.start names the session before any model call, and matches result
+      expect(start?.raw.type).toBe('session.start')
+      const startData = start?.raw.data as { sessionId?: string } | undefined
+      expect(startData?.sessionId).toBe(result?.data.sessionId)
+    })
+
+    it('reports cumulative premium requests on a resumed session', () => {
+      // Given the capture of a resume of the normal run's session
+      const events = parseFixture('resume-run-1.0.116.jsonl')
+
+      // Then it opens with session.resume, not session.start
+      expect(events[0]?.raw.type).toBe('session.resume')
+
+      // And the result usage covers the whole session (0.25 + 0.25), not just this run
+      const usage = events.find((e) => e.type === 'usage')
+      expect(usage?.data.usage).toMatchObject({ premiumRequests: 0.5 })
+    })
+
+    it('classifies a failed model call as an error event followed by a failing result', () => {
+      // Given a run with an unavailable model: exit 1, error on stdout, empty stderr
+      const events = parseFixture('error-model-1.0.116.jsonl')
+
+      // Then session.error is surfaced as an error event with its message
+      const errors = events.filter((e) => e.type === 'error')
+      expect(errors).toHaveLength(1)
+      expect(errors[0]?.data.errorType).toBe('query')
+      expect(String(errors[0]?.data.message)).toContain('is not available')
+
+      // And the run still ends with a result event carrying the failing exit code
+      const usage = events.filter((e) => e.type === 'usage')
+      expect(usage).toHaveLength(1)
+      expect(usage[0]?.data.exitCode).toBe(1)
+      expect(events.filter((e) => e.type === 'message')).toHaveLength(0)
+    })
+
+    it('emits only a result event when authentication fails', () => {
+      // Given a run with no usable credential (the message is on stderr)
+      const events = parseFixture('error-auth-1.0.116.jsonl')
+
+      // Then stdout holds a single failing result and nothing else
+      expect(events).toHaveLength(1)
+      expect(events[0]?.type).toBe('usage')
+      expect(events[0]?.data.exitCode).toBe(1)
+    })
+
+    it('still emits a result event with exit code 143 after SIGTERM mid-tool', () => {
+      // Given a run terminated by SIGTERM while a tool was executing
+      const events = parseFixture('sigterm-1.0.116.jsonl')
+
+      // Then the tool call started and was never completed
+      expect(events.filter((e) => e.type === 'tool_use')).toHaveLength(1)
+      expect(events.filter((e) => e.type === 'tool_result')).toHaveLength(0)
+
+      // And Copilot wrote a result event reporting 128 + SIGTERM
+      const usage = events.filter((e) => e.type === 'usage')
+      expect(usage).toHaveLength(1)
+      expect(usage[0]?.data.exitCode).toBe(143)
+    })
+
+    it('records the attachment on the user.message event', () => {
+      // Given a run with a PDF attachment
+      const events = parseFixture('attach-pdf-1.0.116.jsonl')
+
+      // Then the attachment appears on user.message (type unknown to the parser)
+      const user = events.find((e) => e.raw.type === 'user.message')
+      const data = user?.raw.data as
+        | { attachments?: { displayName?: string }[] }
+        | undefined
+      expect(user?.type).toBe('unknown')
+      expect(data?.attachments?.[0]?.displayName).toBe('probe.pdf')
+    })
+  })
 })

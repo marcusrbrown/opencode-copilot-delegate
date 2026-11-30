@@ -1,0 +1,83 @@
+{
+  "totalPremiumRequestCost": 0.25,
+  "totalUserRequests": 1,
+  "totalNanoAiu": 0,
+  "aiCreditsStatus": "unavailable",
+  "totalApiDurationMs": 1339,
+  "sessionStartTime": "2026-11-30T04:17:38.896Z",
+  "codeChanges": {
+    "linesAdded": 0,
+    "linesRemoved": 0,
+    "filesModifiedCount": 0,
+    "filesModified": []
+  },
+  "modelMetrics": {
+    "mai-code-1.1-flash": {
+      "requests": {
+        "count": 1,
+        "cost": 0.25
+      },
+      "usage": {
+        "inputTokens": 13113,
+        "outputTokens": 43,
+        "cacheReadTokens": 8448,
+        "cacheWriteTokens": 0,
+        "reasoningTokens": 0
+      },
+      "cacheExpiresAt": "2026-11-30T04:47:42.108Z",
+      "totalNanoAiu": 0,
+      "aiCreditsStatus": "unavailable"
+    }
+  },
+  "agentMetrics": {
+    "main": {
+      "totalApiDurationMs": 1339,
+      "totalNanoAiu": 0,
+      "modelMetrics": {
+        "mai-code-1.1-flash": {
+          "requests": {
+            "count": 1,
+            "cost": 0.25
+          },
+          "usage": {
+            "inputTokens": 13113,
+            "outputTokens": 43,
+            "cacheReadTokens": 8448,
+            "cacheWriteTokens": 0,
+            "reasoningTokens": 0
+          },
+          "totalNanoAiu": 0
+        }
+      }
+    }
+  },
+  "providerModelMetrics": [
+    {
+      "provider": {
+        "id": "copilot",
+        "label": "GitHub Copilot",
+        "kind": "copilot"
+      },
+      "modelId": "mai-code-1.1-flash",
+      "metrics": {
+        "requests": {
+          "count": 1,
+          "cost": 0.25
+        },
+        "usage": {
+          "inputTokens": 13113,
+          "outputTokens": 43,
+          "cacheReadTokens": 8448,
+          "cacheWriteTokens": 0,
+          "reasoningTokens": 0
+        },
+        "totalNanoAiu": 0,
+        "aiCreditsStatus": "unavailable"
+      },
+      "modelDisplayName": "MAI-Code-1.1-Flash"
+    }
+  ],
+  "currentModel": "mai-code-1.1-flash",
+  "lastCallInputTokens": 13113,
+  "lastCallOutputTokens": 43
+}

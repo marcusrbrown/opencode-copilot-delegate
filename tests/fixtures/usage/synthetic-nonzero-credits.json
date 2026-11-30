@@ -1,0 +1,83 @@
+{
+  "totalPremiumRequestCost": 0.33,
+  "totalUserRequests": 1,
+  "totalNanoAiu": 12500000000,
+  "aiCreditsStatus": "complete",
+  "totalApiDurationMs": 955,
+  "sessionStartTime": "2026-11-30T04:09:23.647Z",
+  "codeChanges": {
+    "linesAdded": 0,
+    "linesRemoved": 0,
+    "filesModifiedCount": 0,
+    "filesModified": []
+  },
+  "modelMetrics": {
+    "claude-haiku-4.5": {
+      "requests": {
+        "count": 1,
+        "cost": 0.33
+      },
+      "usage": {
+        "inputTokens": 17580,
+        "outputTokens": 43,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 17570,
+        "reasoningTokens": 36
+      },
+      "cacheExpiresAt": "2026-11-30T04:14:25.110Z",
+      "totalNanoAiu": 12500000000,
+      "aiCreditsStatus": "complete"
+    }
+  },
+  "agentMetrics": {
+    "main": {
+      "totalApiDurationMs": 955,
+      "totalNanoAiu": 12500000000,
+      "modelMetrics": {
+        "claude-haiku-4.5": {
+          "requests": {
+            "count": 1,
+            "cost": 0.33
+          },
+          "usage": {
+            "inputTokens": 17580,
+            "outputTokens": 43,
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 17570,
+            "reasoningTokens": 36
+          },
+          "totalNanoAiu": 12500000000
+        }
+      }
+    }
+  },
+  "providerModelMetrics": [
+    {
+      "provider": {
+        "id": "copilot",
+        "label": "GitHub Copilot",
+        "kind": "copilot"
+      },
+      "modelId": "claude-haiku-4.5",
+      "metrics": {
+        "requests": {
+          "count": 1,
+          "cost": 0.33
+        },
+        "usage": {
+          "inputTokens": 17580,
+          "outputTokens": 43,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 17570,
+          "reasoningTokens": 36
+        },
+        "totalNanoAiu": 12500000000,
+        "aiCreditsStatus": "complete"
+      },
+      "modelDisplayName": "Claude Haiku 4.5"
+    }
+  ],
+  "currentModel": "claude-haiku-4.5",
+  "lastCallInputTokens": 17580,
+  "lastCallOutputTokens": 43
+}
