@@ -1,0 +1,80 @@
+{
+  "totalPremiumRequestCost": 0.33,
+  "totalUserRequests": 1,
+  "totalNanoAiu": 0,
+  "aiCreditsStatus": "complete",
+  "totalApiDurationMs": 110251,
+  "sessionStartTime": "2026-11-30T04:14:51.716Z",
+  "codeChanges": {
+    "linesAdded": 0,
+    "linesRemoved": 0,
+    "filesModifiedCount": 0,
+    "filesModified": []
+  },
+  "modelMetrics": {
+    "claude-haiku-4.5": {
+      "requests": {
+        "count": 4,
+        "cost": 0.33
+      },
+      "usage": {
+        "inputTokens": 152818,
+        "outputTokens": 16943,
+        "cacheReadTokens": 84927,
+        "cacheWriteTokens": 67860
+      },
+      "cacheExpiresAt": "2026-11-30T04:21:46.055Z",
+      "totalNanoAiu": 0,
+      "aiCreditsStatus": "complete"
+    }
+  },
+  "agentMetrics": {
+    "main": {
+      "totalApiDurationMs": 110251,
+      "totalNanoAiu": 0,
+      "modelMetrics": {
+        "claude-haiku-4.5": {
+          "requests": {
+            "count": 4,
+            "cost": 0.33
+          },
+          "usage": {
+            "inputTokens": 152818,
+            "outputTokens": 16943,
+            "cacheReadTokens": 84927,
+            "cacheWriteTokens": 67860
+          },
+          "totalNanoAiu": 0
+        }
+      }
+    }
+  },
+  "providerModelMetrics": [
+    {
+      "provider": {
+        "id": "copilot",
+        "label": "GitHub Copilot",
+        "kind": "copilot"
+      },
+      "modelId": "claude-haiku-4.5",
+      "metrics": {
+        "requests": {
+          "count": 4,
+          "cost": 0.33
+        },
+        "usage": {
+          "inputTokens": 152818,
+          "outputTokens": 16943,
+          "cacheReadTokens": 84927,
+          "cacheWriteTokens": 67860
+        },
+        "totalNanoAiu": 0,
+        "aiCreditsStatus": "complete"
+      },
+      "modelDisplayName": "Claude Haiku 4.5"
+    }
+  ],
+  "currentModel": "claude-haiku-4.5",
+  "lastCallInputTokens": 51234,
+  "lastCallOutputTokens": 30
+}

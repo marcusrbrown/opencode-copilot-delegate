@@ -36,6 +36,10 @@ function classifyEventType(rawType: string): ParsedEventType {
       return 'tool_result'
     case 'result':
       return 'usage'
+    // CLI 1.0.116 reports a failed model call (e.g. an unavailable model) as a
+    // `session.error` event followed by a `result` with a non-zero exitCode.
+    case 'session.error':
+      return 'error'
     default:
       return 'unknown'
   }
