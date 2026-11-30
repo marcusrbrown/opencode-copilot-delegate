@@ -3,16 +3,19 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import {
+  confirmOperatorHome,
   hasLocalCopilotSession,
   isCopilotSessionUuid,
   normalizeContinuityError,
-  resolveConfigDir,
+  resolveOperatorHome,
 } from '../src/runtime/continuity-checks'
 
 function makeTempDir(): string {
@@ -22,34 +25,194 @@ function makeTempDir(): string {
 const uuid = '123e4567-e89b-12d3-a456-426614174000'
 
 describe('continuity-checks', () => {
-  describe('resolveConfigDir', () => {
-    it('should return the default Copilot config dir when no override is set', () => {
-      const previous = process.env.COPILOT_CONFIG_DIR
-      delete process.env.COPILOT_CONFIG_DIR
-
-      try {
-        expect(resolveConfigDir()).toBe(resolve(homedir(), '.copilot'))
-      } finally {
-        if (previous === undefined) delete process.env.COPILOT_CONFIG_DIR
-        else process.env.COPILOT_CONFIG_DIR = previous
-      }
+  describe('resolveOperatorHome', () => {
+    it('should return the default Copilot home when no override is set', () => {
+      expect(resolveOperatorHome({})).toBe(resolve(homedir(), '.copilot'))
     })
 
-    it('should resolve an explicit config dir', () => {
-      expect(resolveConfigDir('relative-copilot-config')).toBe(
-        resolve('relative-copilot-config'),
+    it('should honor COPILOT_HOME', () => {
+      expect(resolveOperatorHome({ COPILOT_HOME: 'home-copilot' })).toBe(
+        resolve('home-copilot'),
       )
     })
 
-    it('should honor COPILOT_CONFIG_DIR when no explicit config dir is provided', () => {
-      const previous = process.env.COPILOT_CONFIG_DIR
-      process.env.COPILOT_CONFIG_DIR = 'env-copilot-config'
+    it('should prefer COPILOT_HOME over the legacy COPILOT_CONFIG_DIR', () => {
+      expect(
+        resolveOperatorHome({
+          COPILOT_HOME: 'home-copilot',
+          COPILOT_CONFIG_DIR: 'legacy-copilot',
+        }),
+      ).toBe(resolve('home-copilot'))
+    })
 
+    it('should fall back to legacy COPILOT_CONFIG_DIR when COPILOT_HOME is unset', () => {
+      expect(
+        resolveOperatorHome({ COPILOT_CONFIG_DIR: 'legacy-copilot' }),
+      ).toBe(resolve('legacy-copilot'))
+    })
+
+    it('should treat an empty COPILOT_HOME as unset', () => {
+      expect(
+        resolveOperatorHome({
+          COPILOT_HOME: '',
+          COPILOT_CONFIG_DIR: 'legacy-copilot',
+        }),
+      ).toBe(resolve('legacy-copilot'))
+    })
+
+    it('should treat empty COPILOT_HOME and COPILOT_CONFIG_DIR as unset', () => {
+      expect(
+        resolveOperatorHome({ COPILOT_HOME: '', COPILOT_CONFIG_DIR: '' }),
+      ).toBe(resolve(homedir(), '.copilot'))
+    })
+  })
+
+  describe('confirmOperatorHome', () => {
+    it('should return the canonical operator home when no config_dir is given', async () => {
+      const home = makeTempDir()
       try {
-        expect(resolveConfigDir()).toBe(resolve('env-copilot-config'))
+        await expect(
+          confirmOperatorHome(undefined, { COPILOT_HOME: home }),
+        ).resolves.toEqual({ homeDir: realpathSync(home) })
       } finally {
-        if (previous === undefined) delete process.env.COPILOT_CONFIG_DIR
-        else process.env.COPILOT_CONFIG_DIR = previous
+        rmSync(home, { recursive: true, force: true })
+      }
+    })
+
+    it('should return an absolute home for a relative COPILOT_HOME', async () => {
+      const result = await confirmOperatorHome(undefined, {
+        COPILOT_HOME: 'relative-copilot-home',
+      })
+      expect(result).toEqual({ homeDir: resolve('relative-copilot-home') })
+    })
+
+    it('should resolve a legacy-only COPILOT_CONFIG_DIR to the home', async () => {
+      const home = makeTempDir()
+      try {
+        await expect(
+          confirmOperatorHome(undefined, { COPILOT_CONFIG_DIR: home }),
+        ).resolves.toEqual({ homeDir: realpathSync(home) })
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
+    })
+
+    it('should accept a config_dir equal to the operator home', async () => {
+      const home = makeTempDir()
+      try {
+        await expect(
+          confirmOperatorHome(home, { COPILOT_HOME: home }),
+        ).resolves.toEqual({ homeDir: realpathSync(home) })
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
+    })
+
+    it('should accept a symlink that resolves to the operator home', async () => {
+      const home = makeTempDir()
+      const parent = makeTempDir()
+      const link = join(parent, 'link')
+      symlinkSync(home, link)
+      try {
+        await expect(
+          confirmOperatorHome(link, { COPILOT_HOME: home }),
+        ).resolves.toEqual({ homeDir: realpathSync(home) })
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+        rmSync(parent, { recursive: true, force: true })
+      }
+    })
+
+    it('should reject a different config_dir without echoing any path', async () => {
+      const home = makeTempDir()
+      const other = makeTempDir()
+      try {
+        const result = await confirmOperatorHome(other, { COPILOT_HOME: home })
+        expect(result).toHaveProperty('error')
+        // The supplied path (and the operator home) are never echoed.
+        expect(JSON.stringify(result)).not.toContain(other)
+        expect(JSON.stringify(result)).not.toContain(home)
+        expect(JSON.stringify(result)).not.toContain(basename(other))
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+        rmSync(other, { recursive: true, force: true })
+      }
+    })
+
+    it('should reject a non-existent config_dir that differs from the home', async () => {
+      const home = makeTempDir()
+      try {
+        const result = await confirmOperatorHome(join(home, 'missing'), {
+          COPILOT_HOME: home,
+        })
+        expect(result).toHaveProperty('error')
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
+    })
+
+    it('should resolve .. through a symlink the way the kernel does', async () => {
+      // root/link -> root/real/sub, so root/link/.. is root/real (not root).
+      const root = makeTempDir()
+      const home = join(root, 'real')
+      mkdirSync(join(home, 'sub'), { recursive: true })
+      symlinkSync(join(home, 'sub'), join(root, 'link'))
+      try {
+        await expect(
+          confirmOperatorHome(`${root}/link/..`, { COPILOT_HOME: home }),
+        ).resolves.toEqual({ homeDir: realpathSync(home) })
+        // A lexical resolve would collapse this to root, which is not the home.
+        const lexical = await confirmOperatorHome(root, { COPILOT_HOME: home })
+        expect(lexical).toHaveProperty('error')
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+
+    it('should resolve a relative COPILOT_HOME with .. through a symlink the way the kernel does', async () => {
+      const root = makeTempDir()
+      const home = join(root, 'real')
+      mkdirSync(join(home, 'sub'), { recursive: true })
+      symlinkSync(join(home, 'sub'), join(root, 'link'))
+      const originalCwd = process.cwd()
+      process.chdir(root)
+      try {
+        await expect(
+          confirmOperatorHome(undefined, { COPILOT_HOME: 'link/..' }),
+        ).resolves.toEqual({ homeDir: realpathSync(home) })
+      } finally {
+        process.chdir(originalCwd)
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+
+    it('should return a distinct error without paths for an unexpected config_dir realpath failure', async () => {
+      const home = makeTempDir()
+      const loop = join(home, 'loop')
+      symlinkSync(loop, loop)
+      try {
+        const result = await confirmOperatorHome(loop, { COPILOT_HOME: home })
+        expect(result).toEqual({
+          error: 'Could not resolve config_dir (ELOOP)',
+        })
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
+    })
+
+    it('should return a distinct error without paths for an unexpected home realpath failure', async () => {
+      const parent = makeTempDir()
+      const loop = join(parent, 'loop')
+      symlinkSync(loop, loop)
+      try {
+        const result = await confirmOperatorHome(undefined, {
+          COPILOT_HOME: loop,
+        })
+        expect(result).toEqual({
+          error: 'Could not resolve the Copilot home (ELOOP)',
+        })
+      } finally {
+        rmSync(parent, { recursive: true, force: true })
       }
     })
   })
@@ -64,6 +227,84 @@ describe('continuity-checks', () => {
       try {
         await expect(hasLocalCopilotSession(uuid, configDir)).resolves.toBe(
           true,
+        )
+      } finally {
+        rmSync(configDir, { recursive: true, force: true })
+      }
+    })
+
+    it('should return true when only events.jsonl exists (CLI 1.0.116)', async () => {
+      const configDir = makeTempDir()
+      const sessionDir = join(configDir, 'session-state', uuid)
+      mkdirSync(sessionDir, { recursive: true })
+      writeFileSync(join(sessionDir, 'events.jsonl'), '')
+      writeFileSync(join(sessionDir, 'workspace.yaml'), '')
+
+      try {
+        await expect(hasLocalCopilotSession(uuid, configDir)).resolves.toBe(
+          true,
+        )
+      } finally {
+        rmSync(configDir, { recursive: true, force: true })
+      }
+    })
+
+    it('should return true when events.jsonl stat errors but session.db is a regular file', async () => {
+      const configDir = makeTempDir()
+      const sessionDir = join(configDir, 'session-state', uuid)
+      mkdirSync(sessionDir, { recursive: true })
+      // Self-referencing symlink: stat raises ELOOP (non-ENOENT) on events.jsonl.
+      symlinkSync('events.jsonl', join(sessionDir, 'events.jsonl'))
+      writeFileSync(join(sessionDir, 'session.db'), '')
+
+      try {
+        await expect(hasLocalCopilotSession(uuid, configDir)).resolves.toBe(
+          true,
+        )
+      } finally {
+        rmSync(configDir, { recursive: true, force: true })
+      }
+    })
+
+    it('should return { error } when events.jsonl stat errors and session.db is absent', async () => {
+      const configDir = makeTempDir()
+      const sessionDir = join(configDir, 'session-state', uuid)
+      mkdirSync(sessionDir, { recursive: true })
+      symlinkSync('events.jsonl', join(sessionDir, 'events.jsonl'))
+
+      try {
+        const result = await hasLocalCopilotSession(uuid, configDir)
+        expect(result).toMatchObject({
+          error: expect.stringContaining('ELOOP'),
+        })
+      } finally {
+        rmSync(configDir, { recursive: true, force: true })
+      }
+    })
+
+    it('should return false when only workspace.yaml exists (pre-flight failure)', async () => {
+      const configDir = makeTempDir()
+      const sessionDir = join(configDir, 'session-state', uuid)
+      mkdirSync(sessionDir, { recursive: true })
+      writeFileSync(join(sessionDir, 'workspace.yaml'), '')
+
+      try {
+        await expect(hasLocalCopilotSession(uuid, configDir)).resolves.toBe(
+          false,
+        )
+      } finally {
+        rmSync(configDir, { recursive: true, force: true })
+      }
+    })
+
+    it('should return false when events.jsonl is a directory, not a file', async () => {
+      const configDir = makeTempDir()
+      const sessionDir = join(configDir, 'session-state', uuid)
+      mkdirSync(join(sessionDir, 'events.jsonl'), { recursive: true })
+
+      try {
+        await expect(hasLocalCopilotSession(uuid, configDir)).resolves.toBe(
+          false,
         )
       } finally {
         rmSync(configDir, { recursive: true, force: true })
@@ -92,9 +333,11 @@ describe('continuity-checks', () => {
 
       try {
         const result = await hasLocalCopilotSession(uuid, configDir)
-        expect(result).toMatchObject({
-          error: expect.stringContaining('ENOTDIR'),
+        expect(result).toEqual({
+          error:
+            'Could not check Copilot session marker events.jsonl (ENOTDIR)',
         })
+        expect(JSON.stringify(result)).not.toContain(configDir)
       } finally {
         rmSync(configDir, { recursive: true, force: true })
       }
