@@ -14,6 +14,10 @@
  *     so a caller cannot point the CLI at a workspace-controlled config (MCP
  *     servers, agents, auth). copilot_delegate resolves and passes the same home, so
  *     delegated sessions are always reachable from resume.
+ *   - Always passes `--prompt=<prompt>`: Copilot CLI 1.0.116 refuses a non-interactive
+ *     `--resume` without one. The caller's `prompt` is used verbatim inside a single
+ *     argv element (no shell, so no quoting; the joined form keeps a prompt starting
+ *     with `-` from being parsed as a flag); when omitted, DEFAULT_RESUME_PROMPT is sent.
  *   - Known-task add_dir reuse: if a prior task's copilotSessionId matches target_id,
  *     its captured addDirs are reused when the caller omits add_dir; inherited paths bypass
  *     explicit containment so multi-repo context from the prior task is preserved
@@ -25,7 +29,8 @@
  * Public tool args use snake_case (target_id, add_dir, config_dir) consistent with
  * the rest of the plugin's public API surface.
  *
- * No `prompt` argument — resume + new prompt is a fork operation.
+ * The optional `prompt` arg supersedes the earlier "resume takes no new prompt"
+ * decision (see the 2026-05-02 continuity plan); the CLI now requires one.
  *
  * `launchResume` is exported for the planned `/tasks/resume` RPC route (Unit 4 of
  * the session-continuity plan). Today only `createResumeTool` calls it, and
@@ -59,6 +64,12 @@ import { createTask, deleteTask, getAllTasks } from '../runtime/task-registry'
 // ---------------------------------------------------------------------------
 
 const MAX_CONCURRENT = 10
+
+/**
+ * Sent as the prompt when the caller supplies no prompt. Copilot CLI 1.0.116 refuses a
+ * non-interactive `--resume` without one ("No prompt provided").
+ */
+export const DEFAULT_RESUME_PROMPT = 'Continue where you left off.'
 
 function atCapacity(): boolean {
   return (
@@ -105,6 +116,8 @@ export type LaunchResumeOptions = {
   cwd?: string
   addDirs?: string[]
   configDir?: string
+  /** Continuation prompt sent as `--prompt=<text>`; defaults to DEFAULT_RESUME_PROMPT. */
+  prompt?: string
   pidFilePath?: string
   /**
    * Fast-fail probe window for name/prefix targets. Defaults to
@@ -203,6 +216,12 @@ async function validateResumeInputs(
 ): Promise<ValidatedResumeInputs | { error: string }> {
   const { directory, targetId, configDir } = opts
 
+  // The tool schema already enforces min(1); launchResume is also an exported
+  // seam (planned RPC route), so it must not spawn `--prompt=` with no text.
+  if (opts.prompt !== undefined && opts.prompt.length === 0) {
+    return { error: 'prompt must be a non-empty string when provided' }
+  }
+
   const targetResult = await validateTarget(
     targetId,
     configDir,
@@ -229,6 +248,9 @@ async function validateResumeInputs(
 
   const cliArgs = [
     `--resume=${targetResult.value}`,
+    // One joined element: `-p <prompt>` makes the CLI (clap) parse a prompt
+    // starting with `-` as an unknown flag.
+    `--prompt=${opts.prompt ?? DEFAULT_RESUME_PROMPT}`,
     '--output-format',
     'json',
     '-s',
@@ -372,8 +394,14 @@ const TOOL_DESCRIPTION = [
   'Concurrency: at most 10 Copilot sessions may be running concurrently. Exceeding',
   'the cap returns `{ error: ... }` and the caller should wait or cancel existing tasks.',
   '',
-  'Note: resume + new prompt is a fork operation and is not part of this release.',
-  'This tool resumes the session as-is without injecting a new prompt.',
+  'Prompt: Copilot CLI requires a prompt for non-interactive resume, so the tool',
+  `always sends one as \`--prompt=<text>\`. Pass \`prompt\` to tell the session what to do next;`,
+  `when omitted, it sends "${DEFAULT_RESUME_PROMPT}".`,
+  '',
+  'Tool restrictions: resume spawns Copilot with `--allow-all-tools`. Per-run tool',
+  'restrictions (`allow_tool` / `deny_tool`) from the original delegation are not',
+  'reapplied by the plugin, and whether Copilot restores them from the session is',
+  'unverified. Do not rely on a prior `deny_tool` still being in force.',
 ].join('\n')
 
 export function createResumeTool(options: ResumeToolOptions) {
@@ -405,6 +433,13 @@ export function createResumeTool(options: ResumeToolOptions) {
         .describe(
           'Confirm the operator-configured Copilot home. It must resolve to the same directory as that home (`COPILOT_HOME`, legacy `COPILOT_CONFIG_DIR`, or `~/.copilot`); any other value is rejected. It cannot change which home the spawned Copilot CLI uses; the child always gets the operator home as an absolute `COPILOT_HOME`. Rarely needed.',
         ),
+      prompt: tool.schema
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          `Instruction for the resumed session, sent as \`--prompt=<prompt>\`. Copilot CLI requires a prompt for non-interactive resume. When omitted, "${DEFAULT_RESUME_PROMPT}" is sent. Visible in \`ps\` output (upstream limitation) — never include secrets, tokens, or PII.`,
+        ),
     },
     async execute(args, ctx) {
       const result = await launchResume({
@@ -416,6 +451,7 @@ export function createResumeTool(options: ResumeToolOptions) {
         cwd: args.cwd,
         addDirs: args.add_dir,
         configDir: args.config_dir,
+        prompt: args.prompt,
         failureWindowMs: options.failureWindowMs,
       })
 

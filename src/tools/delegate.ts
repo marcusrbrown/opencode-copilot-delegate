@@ -131,8 +131,9 @@ export function createDelegateTool(options: DelegateToolOptions) {
       if (atCapacity()) return capacityError()
 
       const cliArgs = [
-        '-p',
-        args.prompt,
+        // One joined element: `-p <prompt>` makes the CLI (clap) parse a prompt
+        // starting with `-` as an unknown flag.
+        `--prompt=${args.prompt}`,
         '--output-format',
         'json',
         '-s',
