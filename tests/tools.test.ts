@@ -3,6 +3,7 @@ import {
   chmodSync,
   existsSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -91,11 +92,9 @@ function makeFakeCopilotBin(): string {
     `#!/usr/bin/env bash
 prompt=""
 while [ "$#" -gt 0 ]; do
-  if [ "$1" = "-p" ]; then
-    shift
-    prompt="$1"
-    break
-  fi
+  case "$1" in
+    --prompt=*) prompt="\${1#--prompt=}"; break ;;
+  esac
   shift
 done
 
@@ -702,6 +701,53 @@ describe('plugin tools', () => {
       agent: 'test-agent',
       model: 'test-model',
     })
+  })
+
+  it('passes a prompt starting with -- as one --prompt=--… argv element, not as a flag', async () => {
+    // Given a fake CLI that logs argv and, like clap, would reject `-p --x`
+    const cwd = mkdtempSync(join(tmpdir(), 'copilot-tools-dash-prompt-'))
+    const binDir = mkdtempSync(join(tmpdir(), 'copilot-tool-dash-bin-'))
+    tempPaths.push(cwd, binDir)
+    writeFileSync(
+      join(binDir, 'copilot'),
+      `#!/usr/bin/env bash
+for arg in "$@"; do
+  printf '%s\\n' "$arg" >> "$(dirname "$0")/argv.log"
+  if [ "$arg" = "-p" ]; then echo "error: unexpected argument" >&2; exit 1; fi
+done
+printf '%s\\n' '{"type":"assistant.message","data":{"messageId":"m","content":"ok","toolRequests":[]}}'
+printf '%s\\n' '{"type":"result","sessionId":"s","exitCode":0,"usage":{}}'
+`,
+    )
+    chmodSync(join(binDir, 'copilot'), 0o755)
+    process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+
+    const result = await serverV1(makePluginInput(cwd))
+    const tools = requireTools(result)
+    const ctx = makeToolContext({ directory: cwd, worktree: cwd })
+    const prompt = '--version please summarize'
+
+    // When it is delegated and completes
+    const delegateRaw = await tools.copilot_delegate.execute({ prompt }, ctx)
+    const taskId = String(expectObject(delegateRaw).task_id)
+    const outputRaw = await tools.copilot_output.execute(
+      { task_id: taskId, block: true, timeout_ms: 5000 },
+      ctx,
+    )
+
+    // Then the child got exactly one element carrying the whole prompt
+    expect(expectObject(outputRaw).status).toBe('complete')
+    const argv = readFileSync(join(binDir, 'argv.log'), 'utf8')
+      .split('\n')
+      .slice(0, -1)
+    expect(argv).toEqual([
+      `--prompt=${prompt}`,
+      '--output-format',
+      'json',
+      '-s',
+      '--allow-all-tools',
+      '--no-ask-user',
+    ])
   })
 
   it('returns a running envelope for non-blocking output on a running task', async () => {

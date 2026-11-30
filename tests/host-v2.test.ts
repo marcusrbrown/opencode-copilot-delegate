@@ -65,7 +65,7 @@ beforeEach(() => {
     `#!/usr/bin/env bash
 prompt=""
 while [ "$#" -gt 0 ]; do
-  if [ "$1" = "-p" ]; then shift; prompt="$1"; break; fi
+  case "$1" in --prompt=*) prompt="\${1#--prompt=}"; break ;; esac
   shift
 done
 gate="$(dirname "$0")/$prompt.go"

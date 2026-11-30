@@ -160,9 +160,9 @@ function makeFakeResumeBin(
   writeFileSync(
     copilotPath,
     `#!/usr/bin/env bash
-# Mirrors CLI 1.0.116: a non-interactive --resume needs -p. The value after -p is
-# consumed as one argv element (never re-parsed as a flag). Each received argv
-# element is logged one per line to argv.log beside this script.
+# Mirrors CLI 1.0.116: a non-interactive --resume needs a prompt. The plugin sends
+# it as one --prompt=<text> element (clap rejects -p followed by a --x value as an
+# unknown flag). Each received argv element is logged one per line to argv.log.
 resume_id=""
 has_prompt=0
 add_dirs=()
@@ -174,8 +174,7 @@ done
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    -p)
-      shift
+    --prompt=*)
       has_prompt=1
       ;;
     --resume=*)
@@ -518,8 +517,7 @@ exit 1
 
       const fakeSpawn = spawnCopilot(
         [
-          '-p',
-          'Return JSONL',
+          '--prompt=Return JSONL',
           '--output-format',
           'json',
           '-s',
@@ -532,7 +530,7 @@ exit 1
         ...fakeSpawn,
         parentSessionID: 'session-known',
         startedAt: Date.now(),
-        args: ['-p', 'Return JSONL'],
+        args: ['--prompt=Return JSONL'],
         cwd,
         origin: 'spawn',
         addDirs: [cwd],
@@ -573,8 +571,7 @@ exit 1
 
       const fakeSpawn = spawnCopilot(
         [
-          '-p',
-          'Return JSONL',
+          '--prompt=Return JSONL',
           '--output-format',
           'json',
           '-s',
@@ -587,7 +584,7 @@ exit 1
         ...fakeSpawn,
         parentSessionID: 'session-empty-adddir',
         startedAt: Date.now(),
-        args: ['-p', 'Return JSONL'],
+        args: ['--prompt=Return JSONL'],
         cwd,
         origin: 'spawn',
         addDirs: [cwd],
@@ -912,7 +909,7 @@ describe('name-target fast-success pipeline regression', () => {
   })
 })
 
-describe('resume prompt (CLI 1.0.116 requires -p for non-interactive resume)', () => {
+describe('resume prompt (CLI 1.0.116 requires a prompt for non-interactive resume)', () => {
   async function resumeAndComplete(toolArgs: { prompt?: string }): Promise<{
     envelope: ToolResultObject
     childArgv: string[]
@@ -954,7 +951,7 @@ describe('resume prompt (CLI 1.0.116 requires -p for non-interactive resume)', (
     }
   }
 
-  it('omitted prompt: child gets -p with the default continuation text and the run completes', async () => {
+  it('omitted prompt: child gets --prompt=<default text> and the run completes', async () => {
     const { envelope, childArgv, taskArgs } = await resumeAndComplete({})
 
     expect(envelope.status).toBe('complete')
@@ -962,8 +959,7 @@ describe('resume prompt (CLI 1.0.116 requires -p for non-interactive resume)', (
     expect(DEFAULT_RESUME_PROMPT).toBe('Continue where you left off.')
     expect(childArgv).toEqual([
       `--resume=${VALID_UUID}`,
-      '-p',
-      DEFAULT_RESUME_PROMPT,
+      `--prompt=${DEFAULT_RESUME_PROMPT}`,
       '--output-format',
       'json',
       '-s',
@@ -973,33 +969,28 @@ describe('resume prompt (CLI 1.0.116 requires -p for non-interactive resume)', (
     expect(taskArgs).toEqual(childArgv)
   })
 
-  it('explicit prompt: child gets exactly that text as one -p argv element and the run completes', async () => {
+  it('explicit prompt: child gets exactly that text as one --prompt=<text> argv element and the run completes', async () => {
     const prompt =
       'Finish the refactor; then run `bun test` && report "done" $HOME'
     const { envelope, childArgv } = await resumeAndComplete({ prompt })
 
     expect(envelope.status).toBe('complete')
-    const pIdx = childArgv.indexOf('-p')
-    expect(pIdx).toBeGreaterThanOrEqual(0)
-    expect(childArgv[pIdx + 1]).toBe(prompt)
-    expect(childArgv.filter((a) => a === prompt)).toHaveLength(1)
-    expect(childArgv).not.toContain(DEFAULT_RESUME_PROMPT)
+    expect(childArgv).toContain(`--prompt=${prompt}`)
+    expect(childArgv).not.toContain('-p')
+    expect(childArgv.filter((a) => a.includes(prompt))).toHaveLength(1)
+    expect(childArgv.join('\n')).not.toContain(DEFAULT_RESUME_PROMPT)
   })
 
-  it('prompt starting with -- reaches the child as the -p value, not as a flag', async () => {
+  it('prompt starting with -- reaches the child as one --prompt=--… element, not as a flag', async () => {
     const prompt = '--allow-all-paths and keep going'
     const { envelope, childArgv } = await resumeAndComplete({ prompt })
 
     expect(envelope.status).toBe('complete')
-    const pIdx = childArgv.indexOf('-p')
-    expect(childArgv[pIdx + 1]).toBe(prompt)
-    expect(childArgv.filter((a) => a === prompt)).toHaveLength(1)
-    // Flags other than the intended ones are absent; the prompt is the only
-    // element that starts with `--` after -p besides the fixed flags.
+    // `-p --x` makes the real CLI (clap) reject --x as an unknown flag; the
+    // joined form keeps the text bound to the option.
     expect(childArgv).toEqual([
       `--resume=${VALID_UUID}`,
-      '-p',
-      prompt,
+      `--prompt=${prompt}`,
       '--output-format',
       'json',
       '-s',
@@ -1026,7 +1017,7 @@ describe('resume prompt (CLI 1.0.116 requires -p for non-interactive resume)', (
     expect(promptSchema.safeParse('go on').success).toBe(true)
   })
 
-  it('the fake CLI reproduces the real failure when -p is missing', async () => {
+  it('the fake CLI reproduces the real failure when the prompt is missing', async () => {
     const { binDir } = makeFakeResumeBin()
     const proc = Bun.spawnSync({
       cmd: [join(binDir, 'copilot'), `--resume=${VALID_UUID}`, '-s'],
@@ -1407,7 +1398,7 @@ exit 1
 
 describe('delegate and resume share one Copilot home', () => {
   // Fake copilot with a real session store at $COPILOT_HOME/session-state.
-  //   -p ...           (delegate) creates session VALID_UUID, emits its result
+  //   --prompt=...     (delegate) creates session VALID_UUID, emits its result
   //   --resume=<uuid>  resumes only if that session exists in the store
   //   --resume=<name>  resumes if any session exists in the store
   function makeSessionStoreBin(): string {
@@ -1421,7 +1412,7 @@ mode=""
 target=""
 for arg in "$@"; do
   case "$arg" in
-    -p) mode="delegate" ;;
+    --prompt=*) mode="delegate" ;;
     --resume=*) mode="resume"; target="\${arg#--resume=}" ;;
   esac
 done
