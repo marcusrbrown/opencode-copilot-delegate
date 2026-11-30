@@ -967,6 +967,7 @@ describe('UUID preflight filesystem errors', () => {
 
     const { binDir } = makeFakeResumeBin()
     process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+    process.env.COPILOT_HOME = configDir
 
     const client = makeMockClient()
     const tool = createResumeTool({ client, directory: cwd })
@@ -983,58 +984,189 @@ describe('UUID preflight filesystem errors', () => {
   })
 })
 
-describe('configDir env propagation', () => {
-  it('passes COPILOT_HOME to the spawned process matching the preflight configDir', async () => {
-    const cwd = mkdtempSync(join(tmpdir(), 'resume-configdir-'))
-    tempPaths.push(cwd)
+describe('operator-only Copilot home', () => {
+  type CaptureBin = { binDir: string; capturePath: string }
 
-    // Build a fake binary that writes its env to a temp file
-    const envCapturePath = join(cwd, 'captured-env.json')
-    const binDir = mkdtempSync(join(tmpdir(), 'resume-configdir-bin-'))
+  // Fake copilot that records the home-related env it was spawned with.
+  // Its capture file only exists if the binary was invoked.
+  function makeEnvCaptureBin(cwd: string): CaptureBin {
+    const binDir = mkdtempSync(join(tmpdir(), 'resume-home-bin-'))
     tempPaths.push(binDir)
-
-    const configDir = mkdtempSync(join(tmpdir(), 'resume-configdir-config-'))
-    tempPaths.push(configDir)
-    const sessionStateDir = join(configDir, 'session-state', VALID_UUID)
-    mkdirSync(sessionStateDir, { recursive: true })
-    writeFileSync(join(sessionStateDir, 'events.jsonl'), '')
-
+    const capturePath = join(cwd, 'captured-env.txt')
     const copilotPath = join(binDir, 'copilot')
     writeFileSync(
       copilotPath,
       `#!/usr/bin/env bash
-echo "{\\"COPILOT_HOME\\": \\"$COPILOT_HOME\\"}" > ${envCapturePath}
+{
+  printf 'COPILOT_HOME=%s\\n' "\${COPILOT_HOME-UNSET}"
+  printf 'COPILOT_CONFIG_DIR=%s\\n' "\${COPILOT_CONFIG_DIR-UNSET}"
+} > ${capturePath}
 printf '%s\\n' '{"type":"result","sessionId":"${VALID_UUID}","exitCode":0,"usage":{}}'
 exit 0
 `,
     )
     chmodSync(copilotPath, 0o755)
     process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+    return { binDir, capturePath }
+  }
 
-    const client = makeMockClient()
-    const tool = createResumeTool({ client, directory: cwd })
+  function makeHome(files: readonly string[] = ['events.jsonl']): string {
+    const home = mkdtempSync(join(tmpdir(), 'resume-home-'))
+    tempPaths.push(home)
+    const sessionDir = join(home, 'session-state', VALID_UUID)
+    mkdirSync(sessionDir, { recursive: true })
+    for (const file of files) writeFileSync(join(sessionDir, file), '')
+    return home
+  }
 
+  function makeCwd(): string {
+    const cwd = mkdtempSync(join(tmpdir(), 'resume-home-cwd-'))
+    tempPaths.push(cwd)
+    return cwd
+  }
+
+  async function run(
+    cwd: string,
+    args: { target_id: string; config_dir?: string },
+  ): Promise<ToolResultObject> {
+    const tool = createResumeTool({ client: makeMockClient(), directory: cwd })
     const raw = await tool.execute(
-      { target_id: VALID_UUID, config_dir: configDir },
+      args,
       makeToolContext({ directory: cwd, worktree: cwd }),
     )
-
     const result = expectObject(raw)
+    if (typeof result.task_id === 'string') {
+      const { createOutputTool } = await import('../src/tools/output')
+      await createOutputTool().execute(
+        { task_id: result.task_id, block: true, timeout_ms: 5000 },
+        makeToolContext({ directory: cwd, worktree: cwd }),
+      )
+    }
+    return result
+  }
+
+  function readCapture(capturePath: string): Record<string, string> {
+    return Object.fromEntries(
+      readFileSync(capturePath, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => {
+          const idx = line.indexOf('=')
+          return [line.slice(0, idx), line.slice(idx + 1)]
+        }),
+    )
+  }
+
+  it('rejects a config_dir that differs from the operator home for a UUID target, without spawning', async () => {
+    const cwd = makeCwd()
+    const { capturePath } = makeEnvCaptureBin(cwd)
+    const operatorHome = makeHome()
+    const otherHome = makeHome()
+    process.env.COPILOT_HOME = operatorHome
+
+    const result = await run(cwd, {
+      target_id: VALID_UUID,
+      config_dir: otherHome,
+    })
+
+    expect(result.task_id).toBeUndefined()
+    expect(result.error).toEqual(expect.stringContaining(otherHome))
+    expect(existsSync(capturePath)).toBe(false)
+  })
+
+  it('rejects a config_dir that differs from the operator home for a name target, without spawning', async () => {
+    const cwd = makeCwd()
+    const { capturePath } = makeEnvCaptureBin(cwd)
+    const operatorHome = makeHome()
+    const otherHome = makeHome()
+    process.env.COPILOT_HOME = operatorHome
+
+    const result = await run(cwd, {
+      target_id: 'my-session',
+      config_dir: otherHome,
+    })
+
+    expect(result.task_id).toBeUndefined()
+    expect(result.error).toEqual(expect.stringContaining(otherHome))
+    expect(existsSync(capturePath)).toBe(false)
+  })
+
+  it('proceeds when config_dir equals the operator home', async () => {
+    const cwd = makeCwd()
+    const { capturePath } = makeEnvCaptureBin(cwd)
+    const operatorHome = makeHome()
+    process.env.COPILOT_HOME = operatorHome
+
+    const result = await run(cwd, {
+      target_id: VALID_UUID,
+      config_dir: operatorHome,
+    })
+
+    expect(result.error).toBeUndefined()
+    expect(result.task_id).toMatch(/^cpl_/)
+    expect(existsSync(capturePath)).toBe(true)
+  })
+
+  it('proceeds when config_dir is a symlink to the operator home', async () => {
+    const cwd = makeCwd()
+    const { capturePath } = makeEnvCaptureBin(cwd)
+    const operatorHome = makeHome()
+    const linkParent = mkdtempSync(join(tmpdir(), 'resume-home-link-'))
+    tempPaths.push(linkParent)
+    const link = join(linkParent, 'home-link')
+    symlinkSync(operatorHome, link)
+    process.env.COPILOT_HOME = operatorHome
+
+    const result = await run(cwd, { target_id: VALID_UUID, config_dir: link })
+
+    expect(result.error).toBeUndefined()
+    expect(result.task_id).toMatch(/^cpl_/)
+    expect(existsSync(capturePath)).toBe(true)
+  })
+
+  it('sets no home env on the child and lets it inherit the operator COPILOT_HOME', async () => {
+    const cwd = makeCwd()
+    const { capturePath } = makeEnvCaptureBin(cwd)
+    const operatorHome = makeHome()
+    process.env.COPILOT_HOME = operatorHome
+
+    const result = await run(cwd, {
+      target_id: VALID_UUID,
+      config_dir: operatorHome,
+    })
     expect(result.task_id).toBeDefined()
 
-    // Wait for process to finish
-    const { createOutputTool } = await import('../src/tools/output')
-    const outputTool = createOutputTool()
-    await outputTool.execute(
-      { task_id: result.task_id as string, block: true, timeout_ms: 5000 },
-      makeToolContext({ directory: cwd, worktree: cwd }),
-    )
+    const captured = readCapture(capturePath)
+    expect(captured.COPILOT_HOME).toBe(operatorHome)
+    expect(captured.COPILOT_CONFIG_DIR).toBe('UNSET')
+  })
 
-    const captured = JSON.parse(readFileSync(envCapturePath, 'utf8')) as Record<
-      string,
-      string
-    >
-    expect(captured.COPILOT_HOME).toBe(configDir)
+  it('sets no COPILOT_HOME on the child when only legacy COPILOT_CONFIG_DIR is set (preflight home == inherited home)', async () => {
+    const cwd = makeCwd()
+    const { capturePath } = makeEnvCaptureBin(cwd)
+    const operatorHome = makeHome()
+    process.env.COPILOT_CONFIG_DIR = operatorHome
+
+    const result = await run(cwd, { target_id: VALID_UUID })
+    expect(result.error).toBeUndefined()
+    expect(result.task_id).toBeDefined()
+
+    const captured = readCapture(capturePath)
+    expect(captured.COPILOT_HOME).toBe('UNSET')
+    expect(captured.COPILOT_CONFIG_DIR).toBe(operatorHome)
+  })
+
+  it('treats empty COPILOT_HOME as unset and falls through to COPILOT_CONFIG_DIR', async () => {
+    const cwd = makeCwd()
+    makeEnvCaptureBin(cwd)
+    const operatorHome = makeHome()
+    process.env.COPILOT_HOME = ''
+    process.env.COPILOT_CONFIG_DIR = operatorHome
+
+    const result = await run(cwd, { target_id: VALID_UUID })
+
+    expect(result.error).toBeUndefined()
+    expect(result.task_id).toBeDefined()
   })
 })
 
@@ -1052,6 +1184,7 @@ describe('symlink escape containment', () => {
 
     const { binDir, configDir } = makeFakeResumeBin()
     process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+    process.env.COPILOT_HOME = configDir
 
     const client = makeMockClient()
     const tool = createResumeTool({ client, directory: cwd })
@@ -1080,6 +1213,7 @@ describe('symlink escape containment', () => {
 
     const { binDir, configDir } = makeFakeResumeBin()
     process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+    process.env.COPILOT_HOME = configDir
 
     const client = makeMockClient()
     const tool = createResumeTool({ client, directory: cwd })
@@ -1099,6 +1233,7 @@ describe('symlink escape containment', () => {
     tempPaths.push(cwd)
     const { binDir, configDir } = makeFakeResumeBin()
     process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+    process.env.COPILOT_HOME = configDir
 
     const loopLink = join(cwd, 'loop')
     symlinkSync(loopLink, loopLink)
@@ -1121,6 +1256,7 @@ describe('symlink escape containment', () => {
     tempPaths.push(cwd)
     const { binDir, configDir } = makeFakeResumeBin()
     process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+    process.env.COPILOT_HOME = configDir
 
     const loopLink = join(cwd, 'loop')
     symlinkSync(loopLink, loopLink)
@@ -1146,6 +1282,7 @@ describe('snake_case public arg names', () => {
 
     const { binDir, configDir } = makeFakeResumeBin()
     process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+    process.env.COPILOT_HOME = configDir
 
     const client = makeMockClient()
     const tool = createResumeTool({ client, directory: cwd })
@@ -1188,6 +1325,7 @@ describe('inherited addDirs from known task bypass containment', () => {
 
     const { binDir, configDir } = makeFakeResumeBin()
     process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+    process.env.COPILOT_HOME = configDir
 
     // Register a prior task with copilotSessionId = VALID_UUID and addDirs = [secondRepo]
     const { createTask } = await import('../src/runtime/task-registry')

@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
@@ -15,15 +16,43 @@ export function normalizeContinuityError(stderr: string): string | null {
   return `No session, task, or name matched '${match[1]}'`
 }
 
-// Copilot CLI reads COPILOT_HOME. COPILOT_CONFIG_DIR is not read by the CLI;
-// it is kept only as a legacy fallback for this plugin's own callers.
-export function resolveConfigDir(explicit?: string): string {
+// The operator's Copilot home: the directory the spawned CLI will actually use,
+// because the child inherits the operator's env unchanged. Copilot CLI reads
+// COPILOT_HOME; COPILOT_CONFIG_DIR is a legacy fallback. Empty values count as
+// unset. Callers can never change this: the plugin sets no home env on the child.
+export function resolveOperatorHome(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
   return resolve(
-    explicit ??
-      process.env.COPILOT_HOME ??
-      process.env.COPILOT_CONFIG_DIR ??
-      join(homedir(), '.copilot'),
+    env.COPILOT_HOME || env.COPILOT_CONFIG_DIR || join(homedir(), '.copilot'),
   )
+}
+
+// A caller-supplied config_dir may only confirm the operator's home. Both sides
+// are canonicalized (realpath, falling back to resolve) so symlinks to the home
+// compare equal and workspace-controlled lookalikes do not.
+export function confirmOperatorHome(
+  explicit: string | undefined,
+  env?: Readonly<Record<string, string | undefined>>,
+): { homeDir: string } | { error: string } {
+  const homeDir = resolveOperatorHome(env)
+  if (explicit === undefined) return { homeDir }
+
+  if (canonicalPath(explicit) !== canonicalPath(homeDir)) {
+    return {
+      error: `config_dir '${explicit}' is not the operator's Copilot home. config_dir can only confirm the operator's Copilot home (COPILOT_HOME or ~/.copilot); it cannot change it.`,
+    }
+  }
+  return { homeDir }
+}
+
+function canonicalPath(path: string): string {
+  const resolved = resolve(path)
+  try {
+    return realpathSync(resolved)
+  } catch {
+    return resolved
+  }
 }
 
 // Evidence that a session is resumable. CLI 1.0.116 creates session.db lazily
@@ -49,12 +78,16 @@ export async function hasLocalCopilotSession(
     return false
   }
 
+  // A stat error on one marker must not hide a valid other marker: remember the
+  // first error, and surface it only when no marker qualifies.
+  let firstError: { error: string } | undefined
   for (const name of sessionEvidenceFiles) {
     const result = await statRegularFile(resolve(sessionDir, name))
-    if (result !== false) return result
+    if (result === true) return true
+    if (typeof result === 'object') firstError ??= result
   }
 
-  return false
+  return firstError ?? false
 }
 
 // true: regular file; false: missing or not a regular file; { error }: fs failure.

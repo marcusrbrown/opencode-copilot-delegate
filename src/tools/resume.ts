@@ -6,8 +6,12 @@
  *   - Input validation (validateTargetId, validateAddDirs, validateCwd)
  *   - UUID preflight: checks the local session dir for events.jsonl (or session.db on older
  *     CLIs) before spawning; fs errors → structured { error }
- *   - configDir propagation: resolved configDir is passed as COPILOT_HOME env to the
- *     spawned process so preflight and CLI use the same session store
+ *   - Operator-only Copilot home: the child inherits the operator's env and the plugin
+ *     sets no COPILOT_HOME/COPILOT_CONFIG_DIR override. The preflight looks up the
+ *     operator home (COPILOT_HOME, legacy COPILOT_CONFIG_DIR, ~/.copilot). A caller
+ *     `config_dir` can only confirm that home (canonical-path compare); any other
+ *     value is rejected before spawn, so a caller cannot point the CLI at a
+ *     workspace-controlled config (MCP servers, agents, auth).
  *   - Known-task add_dir reuse: if a prior task's copilotSessionId matches target_id,
  *     its captured addDirs are reused when the caller omits add_dir; inherited paths bypass
  *     explicit containment so multi-repo context from the prior task is preserved
@@ -29,9 +33,9 @@
 
 import { tool } from '../lib/tool'
 import {
+  confirmOperatorHome,
   hasLocalCopilotSession,
   normalizeContinuityError,
-  resolveConfigDir,
 } from '../runtime/continuity-checks'
 import {
   validateAddDirs,
@@ -97,7 +101,6 @@ export type LaunchResumeResult = { task_id: string } | { error: string }
 
 type ValidatedResumeInputs = {
   targetType: 'uuid' | 'name'
-  resolvedConfigDir: string
   resolvedAddDirs: string[] | undefined
   /** Inherited addDirs from a prior known task. */
   inheritedAddDirs: string[] | undefined
@@ -107,25 +110,23 @@ type ValidatedResumeInputs = {
 
 /**
  * Validate targetId and run UUID preflight if needed.
- * Returns the resolved configDir alongside the target so it can be propagated
- * to the spawned process env.
+ * A caller `configDir` must match the operator's Copilot home or the call is
+ * rejected before any spawn (all target types).
  */
 async function validateTarget(
   targetId: string,
   configDir?: string,
-): Promise<
-  | { type: 'uuid' | 'name'; value: string; resolvedConfigDir: string }
-  | { error: string }
-> {
+): Promise<{ type: 'uuid' | 'name'; value: string } | { error: string }> {
   const targetResult = validateTargetId(targetId)
   if ('error' in targetResult) return targetResult
 
-  const resolvedConfigDir = resolveConfigDir(configDir)
+  const home = confirmOperatorHome(configDir)
+  if ('error' in home) return home
 
   if (targetResult.type === 'uuid') {
     const sessionResult = await hasLocalCopilotSession(
       targetResult.value,
-      resolvedConfigDir,
+      home.homeDir,
     )
     if (typeof sessionResult === 'object' && 'error' in sessionResult) {
       return { error: sessionResult.error }
@@ -135,7 +136,7 @@ async function validateTarget(
     }
   }
 
-  return { ...targetResult, resolvedConfigDir }
+  return targetResult
 }
 
 /**
@@ -209,7 +210,6 @@ async function validateResumeInputs(
 
   return {
     targetType: targetResult.type,
-    resolvedConfigDir: targetResult.resolvedConfigDir,
     resolvedAddDirs: effectiveAddDirs,
     inheritedAddDirs,
     resolvedCwd: pathsResult.resolvedCwd,
@@ -250,13 +250,7 @@ export async function launchResume(
   const validated = await validateResumeInputs(opts)
   if ('error' in validated) return validated
 
-  const {
-    targetType,
-    resolvedConfigDir,
-    resolvedAddDirs,
-    resolvedCwd,
-    cliArgs,
-  } = validated
+  const { targetType, resolvedAddDirs, resolvedCwd, cliArgs } = validated
   const effectiveCwd = resolvedCwd ?? directory
 
   const startedAt = Date.now()
@@ -266,7 +260,6 @@ export async function launchResume(
     spawnResult = spawnCopilot(cliArgs, {
       cwd: effectiveCwd,
       pidFilePath,
-      env: { COPILOT_HOME: resolvedConfigDir },
     })
   } catch (error) {
     return {
@@ -381,7 +374,7 @@ export function createResumeTool(options: ResumeToolOptions) {
         .string()
         .optional()
         .describe(
-          'Override the Copilot config directory used for UUID session-state lookup and propagated to the spawned process as COPILOT_HOME. Defaults to `~/.copilot` (or the `COPILOT_HOME` env var, falling back to legacy `COPILOT_CONFIG_DIR`). Rarely needed.',
+          'Confirm the operator-configured Copilot home. It must resolve to the same directory as that home (`COPILOT_HOME`, legacy `COPILOT_CONFIG_DIR`, or `~/.copilot`); any other value is rejected. It cannot change which home the spawned Copilot CLI uses. Rarely needed.',
         ),
     },
     async execute(args, ctx) {

@@ -4,15 +4,17 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
+  confirmOperatorHome,
   hasLocalCopilotSession,
   isCopilotSessionUuid,
   normalizeContinuityError,
-  resolveConfigDir,
+  resolveOperatorHome,
 } from '../src/runtime/continuity-checks'
 
 function makeTempDir(): string {
@@ -21,80 +23,109 @@ function makeTempDir(): string {
 
 const uuid = '123e4567-e89b-12d3-a456-426614174000'
 
-function withEnv(
-  vars: Record<string, string | undefined>,
-  fn: () => void,
-): void {
-  const previous = Object.fromEntries(
-    Object.keys(vars).map((key) => [key, process.env[key]]),
-  )
-  for (const [key, value] of Object.entries(vars)) {
-    if (value === undefined) delete process.env[key]
-    else process.env[key] = value
-  }
-  try {
-    fn()
-  } finally {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key]
-      else process.env[key] = value
-    }
-  }
-}
-
 describe('continuity-checks', () => {
-  describe('resolveConfigDir', () => {
-    it('should return the default Copilot config dir when no override is set', () => {
-      withEnv(
-        { COPILOT_HOME: undefined, COPILOT_CONFIG_DIR: undefined },
-        () => {
-          expect(resolveConfigDir()).toBe(resolve(homedir(), '.copilot'))
-        },
-      )
+  describe('resolveOperatorHome', () => {
+    it('should return the default Copilot home when no override is set', () => {
+      expect(resolveOperatorHome({})).toBe(resolve(homedir(), '.copilot'))
     })
 
-    it('should honor COPILOT_HOME when no explicit config dir is provided', () => {
-      withEnv(
-        { COPILOT_HOME: 'home-copilot-config', COPILOT_CONFIG_DIR: undefined },
-        () => {
-          expect(resolveConfigDir()).toBe(resolve('home-copilot-config'))
-        },
+    it('should honor COPILOT_HOME', () => {
+      expect(resolveOperatorHome({ COPILOT_HOME: 'home-copilot' })).toBe(
+        resolve('home-copilot'),
       )
     })
 
     it('should prefer COPILOT_HOME over the legacy COPILOT_CONFIG_DIR', () => {
-      withEnv(
-        {
-          COPILOT_HOME: 'home-copilot-config',
-          COPILOT_CONFIG_DIR: 'legacy-copilot-config',
-        },
-        () => {
-          expect(resolveConfigDir()).toBe(resolve('home-copilot-config'))
-        },
-      )
-    })
-
-    it('should prefer an explicit config dir over the environment', () => {
-      withEnv({ COPILOT_HOME: 'home-copilot-config' }, () => {
-        expect(resolveConfigDir('explicit-config')).toBe(
-          resolve('explicit-config'),
-        )
-      })
-    })
-
-    it('should resolve an explicit config dir', () => {
-      expect(resolveConfigDir('relative-copilot-config')).toBe(
-        resolve('relative-copilot-config'),
-      )
+      expect(
+        resolveOperatorHome({
+          COPILOT_HOME: 'home-copilot',
+          COPILOT_CONFIG_DIR: 'legacy-copilot',
+        }),
+      ).toBe(resolve('home-copilot'))
     })
 
     it('should fall back to legacy COPILOT_CONFIG_DIR when COPILOT_HOME is unset', () => {
-      withEnv(
-        { COPILOT_HOME: undefined, COPILOT_CONFIG_DIR: 'env-copilot-config' },
-        () => {
-          expect(resolveConfigDir()).toBe(resolve('env-copilot-config'))
-        },
-      )
+      expect(
+        resolveOperatorHome({ COPILOT_CONFIG_DIR: 'legacy-copilot' }),
+      ).toBe(resolve('legacy-copilot'))
+    })
+
+    it('should treat an empty COPILOT_HOME as unset', () => {
+      expect(
+        resolveOperatorHome({
+          COPILOT_HOME: '',
+          COPILOT_CONFIG_DIR: 'legacy-copilot',
+        }),
+      ).toBe(resolve('legacy-copilot'))
+    })
+
+    it('should treat empty COPILOT_HOME and COPILOT_CONFIG_DIR as unset', () => {
+      expect(
+        resolveOperatorHome({ COPILOT_HOME: '', COPILOT_CONFIG_DIR: '' }),
+      ).toBe(resolve(homedir(), '.copilot'))
+    })
+  })
+
+  describe('confirmOperatorHome', () => {
+    it('should return the operator home when no config_dir is given', () => {
+      const home = makeTempDir()
+      try {
+        expect(confirmOperatorHome(undefined, { COPILOT_HOME: home })).toEqual({
+          homeDir: resolve(home),
+        })
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
+    })
+
+    it('should accept a config_dir equal to the operator home', () => {
+      const home = makeTempDir()
+      try {
+        expect(confirmOperatorHome(home, { COPILOT_HOME: home })).toEqual({
+          homeDir: resolve(home),
+        })
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
+    })
+
+    it('should accept a symlink that resolves to the operator home', () => {
+      const home = makeTempDir()
+      const parent = makeTempDir()
+      const link = join(parent, 'link')
+      symlinkSync(home, link)
+      try {
+        expect(confirmOperatorHome(link, { COPILOT_HOME: home })).toEqual({
+          homeDir: resolve(home),
+        })
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+        rmSync(parent, { recursive: true, force: true })
+      }
+    })
+
+    it('should reject a different config_dir and name the path', () => {
+      const home = makeTempDir()
+      const other = makeTempDir()
+      try {
+        const result = confirmOperatorHome(other, { COPILOT_HOME: home })
+        expect(result).toMatchObject({ error: expect.stringContaining(other) })
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+        rmSync(other, { recursive: true, force: true })
+      }
+    })
+
+    it('should reject a non-existent config_dir that differs from the home', () => {
+      const home = makeTempDir()
+      try {
+        const result = confirmOperatorHome(join(home, 'missing'), {
+          COPILOT_HOME: home,
+        })
+        expect(result).toHaveProperty('error')
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
     })
   })
 
@@ -125,6 +156,39 @@ describe('continuity-checks', () => {
         await expect(hasLocalCopilotSession(uuid, configDir)).resolves.toBe(
           true,
         )
+      } finally {
+        rmSync(configDir, { recursive: true, force: true })
+      }
+    })
+
+    it('should return true when events.jsonl stat errors but session.db is a regular file', async () => {
+      const configDir = makeTempDir()
+      const sessionDir = join(configDir, 'session-state', uuid)
+      mkdirSync(sessionDir, { recursive: true })
+      // Self-referencing symlink: stat raises ELOOP (non-ENOENT) on events.jsonl.
+      symlinkSync('events.jsonl', join(sessionDir, 'events.jsonl'))
+      writeFileSync(join(sessionDir, 'session.db'), '')
+
+      try {
+        await expect(hasLocalCopilotSession(uuid, configDir)).resolves.toBe(
+          true,
+        )
+      } finally {
+        rmSync(configDir, { recursive: true, force: true })
+      }
+    })
+
+    it('should return { error } when events.jsonl stat errors and session.db is absent', async () => {
+      const configDir = makeTempDir()
+      const sessionDir = join(configDir, 'session-state', uuid)
+      mkdirSync(sessionDir, { recursive: true })
+      symlinkSync('events.jsonl', join(sessionDir, 'events.jsonl'))
+
+      try {
+        const result = await hasLocalCopilotSession(uuid, configDir)
+        expect(result).toMatchObject({
+          error: expect.stringContaining('ELOOP'),
+        })
       } finally {
         rmSync(configDir, { recursive: true, force: true })
       }
