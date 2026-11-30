@@ -4,8 +4,9 @@
  * Wraps `copilot --resume=<target_id>` with:
  *   - Concurrency cap: same 10-task limit as copilot_delegate
  *   - Input validation (validateTargetId, validateAddDirs, validateCwd)
- *   - UUID preflight: checks local session.db before spawning; fs errors → structured { error }
- *   - configDir propagation: resolved configDir is passed as COPILOT_CONFIG_DIR env to the
+ *   - UUID preflight: checks the local session dir for events.jsonl (or session.db on older
+ *     CLIs) before spawning; fs errors → structured { error }
+ *   - configDir propagation: resolved configDir is passed as COPILOT_HOME env to the
  *     spawned process so preflight and CLI use the same session store
  *   - Known-task add_dir reuse: if a prior task's copilotSessionId matches target_id,
  *     its captured addDirs are reused when the caller omits add_dir; inherited paths bypass
@@ -265,7 +266,7 @@ export async function launchResume(
     spawnResult = spawnCopilot(cliArgs, {
       cwd: effectiveCwd,
       pidFilePath,
-      env: { COPILOT_CONFIG_DIR: resolvedConfigDir },
+      env: { COPILOT_HOME: resolvedConfigDir },
     })
   } catch (error) {
     return {
@@ -380,7 +381,7 @@ export function createResumeTool(options: ResumeToolOptions) {
         .string()
         .optional()
         .describe(
-          'Override the Copilot config directory used for UUID session-state lookup and propagated to the spawned process as COPILOT_CONFIG_DIR. Defaults to `~/.copilot` (or `COPILOT_CONFIG_DIR` env). Rarely needed.',
+          'Override the Copilot config directory used for UUID session-state lookup and propagated to the spawned process as COPILOT_HOME. Defaults to `~/.copilot` (or the `COPILOT_HOME` env var, falling back to legacy `COPILOT_CONFIG_DIR`). Rarely needed.',
         ),
     },
     async execute(args, ctx) {

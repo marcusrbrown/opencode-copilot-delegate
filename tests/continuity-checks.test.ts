@@ -21,18 +21,65 @@ function makeTempDir(): string {
 
 const uuid = '123e4567-e89b-12d3-a456-426614174000'
 
+function withEnv(
+  vars: Record<string, string | undefined>,
+  fn: () => void,
+): void {
+  const previous = Object.fromEntries(
+    Object.keys(vars).map((key) => [key, process.env[key]]),
+  )
+  for (const [key, value] of Object.entries(vars)) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  try {
+    fn()
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+}
+
 describe('continuity-checks', () => {
   describe('resolveConfigDir', () => {
     it('should return the default Copilot config dir when no override is set', () => {
-      const previous = process.env.COPILOT_CONFIG_DIR
-      delete process.env.COPILOT_CONFIG_DIR
+      withEnv(
+        { COPILOT_HOME: undefined, COPILOT_CONFIG_DIR: undefined },
+        () => {
+          expect(resolveConfigDir()).toBe(resolve(homedir(), '.copilot'))
+        },
+      )
+    })
 
-      try {
-        expect(resolveConfigDir()).toBe(resolve(homedir(), '.copilot'))
-      } finally {
-        if (previous === undefined) delete process.env.COPILOT_CONFIG_DIR
-        else process.env.COPILOT_CONFIG_DIR = previous
-      }
+    it('should honor COPILOT_HOME when no explicit config dir is provided', () => {
+      withEnv(
+        { COPILOT_HOME: 'home-copilot-config', COPILOT_CONFIG_DIR: undefined },
+        () => {
+          expect(resolveConfigDir()).toBe(resolve('home-copilot-config'))
+        },
+      )
+    })
+
+    it('should prefer COPILOT_HOME over the legacy COPILOT_CONFIG_DIR', () => {
+      withEnv(
+        {
+          COPILOT_HOME: 'home-copilot-config',
+          COPILOT_CONFIG_DIR: 'legacy-copilot-config',
+        },
+        () => {
+          expect(resolveConfigDir()).toBe(resolve('home-copilot-config'))
+        },
+      )
+    })
+
+    it('should prefer an explicit config dir over the environment', () => {
+      withEnv({ COPILOT_HOME: 'home-copilot-config' }, () => {
+        expect(resolveConfigDir('explicit-config')).toBe(
+          resolve('explicit-config'),
+        )
+      })
     })
 
     it('should resolve an explicit config dir', () => {
@@ -41,16 +88,13 @@ describe('continuity-checks', () => {
       )
     })
 
-    it('should honor COPILOT_CONFIG_DIR when no explicit config dir is provided', () => {
-      const previous = process.env.COPILOT_CONFIG_DIR
-      process.env.COPILOT_CONFIG_DIR = 'env-copilot-config'
-
-      try {
-        expect(resolveConfigDir()).toBe(resolve('env-copilot-config'))
-      } finally {
-        if (previous === undefined) delete process.env.COPILOT_CONFIG_DIR
-        else process.env.COPILOT_CONFIG_DIR = previous
-      }
+    it('should fall back to legacy COPILOT_CONFIG_DIR when COPILOT_HOME is unset', () => {
+      withEnv(
+        { COPILOT_HOME: undefined, COPILOT_CONFIG_DIR: 'env-copilot-config' },
+        () => {
+          expect(resolveConfigDir()).toBe(resolve('env-copilot-config'))
+        },
+      )
     })
   })
 
@@ -64,6 +108,51 @@ describe('continuity-checks', () => {
       try {
         await expect(hasLocalCopilotSession(uuid, configDir)).resolves.toBe(
           true,
+        )
+      } finally {
+        rmSync(configDir, { recursive: true, force: true })
+      }
+    })
+
+    it('should return true when only events.jsonl exists (CLI 1.0.116)', async () => {
+      const configDir = makeTempDir()
+      const sessionDir = join(configDir, 'session-state', uuid)
+      mkdirSync(sessionDir, { recursive: true })
+      writeFileSync(join(sessionDir, 'events.jsonl'), '')
+      writeFileSync(join(sessionDir, 'workspace.yaml'), '')
+
+      try {
+        await expect(hasLocalCopilotSession(uuid, configDir)).resolves.toBe(
+          true,
+        )
+      } finally {
+        rmSync(configDir, { recursive: true, force: true })
+      }
+    })
+
+    it('should return false when only workspace.yaml exists (pre-flight failure)', async () => {
+      const configDir = makeTempDir()
+      const sessionDir = join(configDir, 'session-state', uuid)
+      mkdirSync(sessionDir, { recursive: true })
+      writeFileSync(join(sessionDir, 'workspace.yaml'), '')
+
+      try {
+        await expect(hasLocalCopilotSession(uuid, configDir)).resolves.toBe(
+          false,
+        )
+      } finally {
+        rmSync(configDir, { recursive: true, force: true })
+      }
+    })
+
+    it('should return false when events.jsonl is a directory, not a file', async () => {
+      const configDir = makeTempDir()
+      const sessionDir = join(configDir, 'session-state', uuid)
+      mkdirSync(join(sessionDir, 'events.jsonl'), { recursive: true })
+
+      try {
+        await expect(hasLocalCopilotSession(uuid, configDir)).resolves.toBe(
+          false,
         )
       } finally {
         rmSync(configDir, { recursive: true, force: true })

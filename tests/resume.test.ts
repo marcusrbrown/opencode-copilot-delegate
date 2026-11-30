@@ -37,6 +37,7 @@ const ENV_KEYS = [
   'XDG_CACHE_HOME',
   'XDG_STATE_HOME',
   'OPENCODE_SESSION_ID',
+  'COPILOT_HOME',
   'COPILOT_CONFIG_DIR',
 ] as const
 let restoreEnv: (() => void) | undefined
@@ -59,6 +60,7 @@ beforeEach(() => {
     XDG_CACHE_HOME: xdgCacheHome,
     XDG_STATE_HOME: xdgStateHome,
     OPENCODE_SESSION_ID: 'resume-test-session',
+    COPILOT_HOME: undefined,
     COPILOT_CONFIG_DIR: undefined,
   })
 })
@@ -129,7 +131,10 @@ function expectObject(value: unknown): ToolResultObject {
   return JSON.parse(value as string) as ToolResultObject
 }
 
-function makeFakeResumeBin(configDir?: string): {
+function makeFakeResumeBin(
+  configDir?: string,
+  sessionFiles: readonly string[] = ['session.db'],
+): {
   binDir: string
   configDir: string
 } {
@@ -140,7 +145,9 @@ function makeFakeResumeBin(configDir?: string): {
 
   const sessionStateDir = join(resolvedConfigDir, 'session-state', VALID_UUID)
   mkdirSync(sessionStateDir, { recursive: true })
-  writeFileSync(join(sessionStateDir, 'session.db'), '')
+  for (const file of sessionFiles) {
+    writeFileSync(join(sessionStateDir, file), '')
+  }
 
   const copilotPath = join(binDir, 'copilot')
   writeFileSync(
@@ -290,6 +297,69 @@ describe('copilot_resume tool', () => {
       const { getTask } = await import('../src/runtime/task-registry')
       const task = getTask(taskId as string)
       expect(task?.origin).toBe('resume')
+    })
+  })
+
+  describe('UUID preflight session evidence', () => {
+    async function resumeWith(
+      sessionFiles: readonly string[],
+      env: Record<string, string>,
+    ): Promise<ToolResultObject> {
+      const cwd = mkdtempSync(join(tmpdir(), 'resume-evidence-'))
+      tempPaths.push(cwd)
+      const { binDir, configDir } = makeFakeResumeBin(undefined, sessionFiles)
+      process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+      for (const [key, value] of Object.entries(env)) {
+        process.env[key] = value === '$CONFIG' ? configDir : value
+      }
+
+      const tool = createResumeTool({
+        client: makeMockClient(),
+        directory: cwd,
+      })
+      const raw = await tool.execute(
+        { target_id: VALID_UUID },
+        makeToolContext({ directory: cwd, worktree: cwd }),
+      )
+      return expectObject(raw)
+    }
+
+    it('passes with only events.jsonl (CLI 1.0.116 creates session.db lazily)', async () => {
+      const output = await resumeWith(['events.jsonl', 'workspace.yaml'], {
+        COPILOT_HOME: '$CONFIG',
+      })
+      expect(output.error).toBeUndefined()
+      expect(output.task_id).toMatch(/^cpl_[0-9a-f-]+$/)
+    })
+
+    it('passes with only session.db (older CLIs)', async () => {
+      const output = await resumeWith(['session.db'], {
+        COPILOT_HOME: '$CONFIG',
+      })
+      expect(output.error).toBeUndefined()
+      expect(output.task_id).toMatch(/^cpl_[0-9a-f-]+$/)
+    })
+
+    it('refuses a pre-flight-failure dir with only workspace.yaml, without spawning', async () => {
+      const output = await resumeWith(['workspace.yaml'], {
+        COPILOT_HOME: '$CONFIG',
+      })
+      expect(output.error).toBe(`No local session found for UUID ${VALID_UUID}`)
+      expect(output.task_id).toBeUndefined()
+    })
+
+    it('honors COPILOT_HOME for the session lookup', async () => {
+      const output = await resumeWith(['events.jsonl'], {
+        COPILOT_HOME: '$CONFIG',
+      })
+      expect(output.task_id).toMatch(/^cpl_[0-9a-f-]+$/)
+    })
+
+    it('falls back to COPILOT_CONFIG_DIR when COPILOT_HOME is unset', async () => {
+      const output = await resumeWith(['events.jsonl'], {
+        COPILOT_CONFIG_DIR: '$CONFIG',
+      })
+      expect(output.task_id).toMatch(/^cpl_[0-9a-f-]+$/)
     })
   })
 
@@ -914,7 +984,7 @@ describe('UUID preflight filesystem errors', () => {
 })
 
 describe('configDir env propagation', () => {
-  it('passes COPILOT_CONFIG_DIR to the spawned process matching the preflight configDir', async () => {
+  it('passes COPILOT_HOME to the spawned process matching the preflight configDir', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'resume-configdir-'))
     tempPaths.push(cwd)
 
@@ -927,13 +997,13 @@ describe('configDir env propagation', () => {
     tempPaths.push(configDir)
     const sessionStateDir = join(configDir, 'session-state', VALID_UUID)
     mkdirSync(sessionStateDir, { recursive: true })
-    writeFileSync(join(sessionStateDir, 'session.db'), '')
+    writeFileSync(join(sessionStateDir, 'events.jsonl'), '')
 
     const copilotPath = join(binDir, 'copilot')
     writeFileSync(
       copilotPath,
       `#!/usr/bin/env bash
-echo "{\\"COPILOT_CONFIG_DIR\\": \\"$COPILOT_CONFIG_DIR\\"}" > ${envCapturePath}
+echo "{\\"COPILOT_HOME\\": \\"$COPILOT_HOME\\"}" > ${envCapturePath}
 printf '%s\\n' '{"type":"result","sessionId":"${VALID_UUID}","exitCode":0,"usage":{}}'
 exit 0
 `,
@@ -964,7 +1034,7 @@ exit 0
       string,
       string
     >
-    expect(captured.COPILOT_CONFIG_DIR).toBe(configDir)
+    expect(captured.COPILOT_HOME).toBe(configDir)
   })
 })
 

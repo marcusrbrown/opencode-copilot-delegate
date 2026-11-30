@@ -15,11 +15,22 @@ export function normalizeContinuityError(stderr: string): string | null {
   return `No session, task, or name matched '${match[1]}'`
 }
 
+// Copilot CLI reads COPILOT_HOME. COPILOT_CONFIG_DIR is not read by the CLI;
+// it is kept only as a legacy fallback for this plugin's own callers.
 export function resolveConfigDir(explicit?: string): string {
   return resolve(
-    explicit ?? process.env.COPILOT_CONFIG_DIR ?? join(homedir(), '.copilot'),
+    explicit ??
+      process.env.COPILOT_HOME ??
+      process.env.COPILOT_CONFIG_DIR ??
+      join(homedir(), '.copilot'),
   )
 }
+
+// Evidence that a session is resumable. CLI 1.0.116 creates session.db lazily
+// (only when the agent's sql tool runs), so events.jsonl is the primary marker;
+// session.db covers older CLIs. A dir with only workspace.yaml (pre-flight
+// failure) is not resumable.
+const sessionEvidenceFiles = ['events.jsonl', 'session.db'] as const
 
 export function isCopilotSessionUuid(value: string): boolean {
   return copilotSessionUuidPattern.test(value)
@@ -32,15 +43,24 @@ export async function hasLocalCopilotSession(
   configDir: string,
 ): Promise<SessionLookupResult> {
   const sessionStateDir = resolve(configDir, 'session-state')
-  const sessionDbPath = resolve(sessionStateDir, uuid, 'session.db')
+  const sessionDir = resolve(sessionStateDir, uuid)
 
-  if (!isWithin(sessionDbPath, sessionStateDir)) {
+  if (!isWithin(sessionDir, sessionStateDir)) {
     return false
   }
 
+  for (const name of sessionEvidenceFiles) {
+    const result = await statRegularFile(resolve(sessionDir, name))
+    if (result !== false) return result
+  }
+
+  return false
+}
+
+// true: regular file; false: missing or not a regular file; { error }: fs failure.
+async function statRegularFile(path: string): Promise<SessionLookupResult> {
   try {
-    const stats = await stat(sessionDbPath)
-    return stats.isFile()
+    return (await stat(path)).isFile()
   } catch (e) {
     if (isErrnoException(e) && e.code === 'ENOENT') return false
     const code = isErrnoException(e) ? e.code : 'UNKNOWN'

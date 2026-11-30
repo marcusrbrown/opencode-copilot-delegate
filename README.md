@@ -106,12 +106,12 @@ Returns `{ cancelled: boolean; was_running: boolean }`.
 
 Resume a prior Copilot session by UUID, name, or unique name prefix. Wraps `copilot --resume=<target_id>` and runs the resumed session as a background subprocess, like `copilot_delegate`. It sends no new prompt. Retrieve the result with `copilot_output` and cancel with `copilot_cancel`, using the returned `task_id`.
 
-| Arg          | Type        | Description                                                                                                                                                                                                                |
-| ------------ | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `target_id`  | `string`    | Required. Non-empty. Copilot session UUID, session name, or unique name prefix. A UUID is checked against the local Copilot session store before spawning. A plugin `cpl_*` task ID is not accepted; use `copilot_output`. |
-| `cwd`        | `string?`   | Optional. Working directory for the resumed session. Must be an absolute path within the active workspace. Defaults to the plugin directory.                                                                               |
-| `add_dir`    | `string[]?` | Optional. Additional directories to allow Copilot to read. When omitted and a prior task in this process matches `target_id`, that task's `add_dir` values are reused.                                                     |
-| `config_dir` | `string?`   | Optional. Copilot config directory used for the UUID session lookup and passed to the subprocess as `COPILOT_CONFIG_DIR`. Defaults to `~/.copilot` (or the `COPILOT_CONFIG_DIR` env var). Rarely needed.                   |
+| Arg          | Type        | Description                                                                                                                                                                                                                               |
+| ------------ | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `target_id`  | `string`    | Required. Non-empty. Copilot session UUID, session name, or unique name prefix. A UUID is checked against the local Copilot session store before spawning. A plugin `cpl_*` task ID is not accepted; use `copilot_output`.                |
+| `cwd`        | `string?`   | Optional. Working directory for the resumed session. Must be an absolute path within the active workspace. Defaults to the plugin directory.                                                                                              |
+| `add_dir`    | `string[]?` | Optional. Additional directories to allow Copilot to read. When omitted and a prior task in this process matches `target_id`, that task's `add_dir` values are reused.                                                                    |
+| `config_dir` | `string?`   | Optional. Copilot config directory used for the UUID session lookup and passed to the subprocess as `COPILOT_HOME`. Defaults to `~/.copilot` (or the `COPILOT_HOME` env var, falling back to legacy `COPILOT_CONFIG_DIR`). Rarely needed. |
 
 Returns `{ task_id: string }` on success, or `{ error: string }` (for example when no session matches `target_id`, or an input fails validation). The same concurrency cap as `copilot_delegate` applies: at most 10 running Copilot tasks.
 
