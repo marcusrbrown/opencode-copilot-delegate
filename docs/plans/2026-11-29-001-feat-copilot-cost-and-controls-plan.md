@@ -20,7 +20,7 @@ OpenCode users can't see what a delegation cost or bound its spend, and OpenCode
 
 - **Controls:** R1 effort, R2 credit cap, R3 workspace attachments, R4 effort and cap on resume, R5 no plugin config, R6 soft-cap note in the tool description, R6a older-CLI policy.
 - **Session identity:** R7 plugin-chosen session ID from the start, R8 resumability reported at the end, R9 UUID resume never silently starts fresh.
-- **Cost:** R10 usage capture, R11 envelope usage with unavailable, partial and resume-delta states, R12 a distinct cap-stop reason.
+- **Cost:** R10 usage capture, R11 envelope usage with unavailable, partial and resume-delta states, R12 a cap note on generic failures (no distinct reason until a capture exists).
 - **Status UI:** R13 row states, R14 detail view for finished tasks, R15 per-process total counting each session once (V1 and V2).
 - **Privacy and lifecycle:** R16 no plugin transmission, R17 owner-only temporary usage files, R18 startup sweep, R19 untrusted-input parsing.
 - **Docs:** R20 research-doc refresh with a live capture, R21 README.
@@ -230,9 +230,9 @@ Copilot CLI 1.0.117 `copilot --help` and `copilot help billing|limits|monitoring
 - **Listing finished tasks:** `/tasks/list` returns running, cancelling and finalizing tasks plus the most recent finished tasks, up to a fixed cap of 20. The total is computed from the per-session accumulator, not from the listed rows, so rows can roll off without changing it. The response gains a `usageTotal` object.
 - **Envelope shape:**
   - `usage` is a discriminated union, and every terminal task carries one of these two forms:
-    - `{ state: 'available', scope: 'run' | 'session', partial, credits, premiumRequests, tokens, byModel, byAgent }`
+    - `{ state: 'available', scope: 'run' | 'session', primaryUnit: 'credits' | 'premiumRequests', creditsComplete, partial, credits, premiumRequests, tokens, byModel, byAgent }`. `primaryUnit` is `credits` only when `aiCreditsStatus` is `complete`; `credits` is omitted rather than reported as 0 when it is not.
     - `{ state: 'unavailable', reason: 'not-written' | 'malformed' | 'unsupported-cli' | 'read-timeout' }`, where `not-written` covers both a missing file and an empty reserved file; the task status says whether it was cancelled.
-  - Every failed task gets a `failure` field: `{ reason: 'no-output' | 'credit-cap' | 'error', cap?, exitCode? }`.
+  - Every failed task gets a `failure` field: `{ reason: 'no-output' | 'error', exitCode?, cap?, capMayHaveBeenReached? }`. Unit 1 found no cap-stop signal, so there is no distinct `credit-cap` reason (see Deferred to Implementation).
   - `session` is `{ id, resumable: 'yes' | 'no' | 'unknown' }`.
   - The legacy `tokens` and `copilot_session_id` fields stay as they are.
   - The RPC contract carries the same `failure` (with `cap`) and `session` shapes.
@@ -255,13 +255,33 @@ Copilot CLI 1.0.117 `copilot --help` and `copilot help billing|limits|monitoring
 
 ### Deferred to Implementation
 
-- **Report shape:** the nested fields of the usage report and how it marks a partial total. Unit 1 fixtures decide.
-- **Cap-stop evidence:** how a cap stop shows up (exit code, stderr text, a JSONL event, or a report field). Unit 1 decides. If no reliable discriminator exists, R12 degrades to a generic failure with a note that the cap may have been reached. That fallback needs Marcus's sign-off in the Unit 1 PR.
-- **Report timing:** whether Copilot writes the report on SIGTERM cancel and on an error exit.
-- **Persisted session state:** whether an early failure leaves session state behind. That decides what resumability evidence means.
-- **`--session-id` with a missing session:** whether it fails closed.
-- **Attachments on `--resume`:** whether they work. If they do, a follow-up extends R4.
-- **Limits:** the exact attachment count and size limits and the cap maximum. Start from the provider limits the probe observes, and record the values in the shared controls module.
+Unit 1 answered these with live probes on CLI 1.0.116. Evidence is in `docs/research/copilot-cli-1.0.116-live-probes-2026-11-29.md` and the fixtures under `tests/fixtures/`.
+
+- **Report shape:** observed. Fields are `totalPremiumRequestCost`, `totalUserRequests`, `totalNanoAiu`, `aiCreditsStatus`, `modelMetrics`, `agentMetrics.main` and `providerModelMetrics`. `aiCreditsStatus` is `complete`, `unavailable`, or absent when no model call was made. A `partial` value was never seen. The parser treats any value other than `complete` as an untrustworthy credit total. On premium-request billing (Marcus's account), `totalNanoAiu` is always 0 and `aiCreditsStatus` is `unavailable`. Premium requests are then the real figure, at 0.25 per prompt on the cheapest model.
+- **Cap-stop evidence:** not observable. No exit code, stderr text, event or report field identifies a cap stop, and on premium-request billing the cap was never reached. Marcus approved the fallback (2026-11-29). A failed run that had a cap set, and whose report shows AI-credit spend at or above it, keeps `failure.reason: 'error'` and gets `capMayHaveBeenReached: true`. There is no `credit-cap` reason until a real capture exists, which is a follow-up issue.
+- **Report timing:** observed.
+  - Written: on success, on SIGTERM (Copilot aborts within about 50 ms, emits `result` with exit code 143, and exits 143), on a bad model and on a bad token.
+  - Not written: on any pre-flight rejection, such as a bad attachment, an unknown `--resume` UUID, or an invalid or removed flag.
+- **Persisted session state:** observed.
+  - `events.jsonl` marks a resumable session. A session that hit a model error still resumes.
+  - A directory with only `workspace.yaml` (a pre-flight failure) does not resume.
+  - `session.db` appears only when the agent's `sql` tool runs.
+  - Main's UUID preflight checks `session.db`, so it refuses normal sessions. The separate hotfix PR (`fix/resume-preflight-events-jsonl`) fixes this and also honors `COPILOT_HOME`. Unit 4 builds on it.
+- **`--session-id` with a missing session:** observed. It silently creates a session with that UUID. `--resume=<unknown uuid>` fails closed. UUID resume therefore stays on `--resume`, and new delegations use `--session-id <fresh uuid>`.
+- **Pre-created usage file:** observed. Copilot replaces it with a new inode at mode 0600 rather than writing into it. Reserving the name with an `O_EXCL` placeholder still prevents name collisions, but the directory is the trust boundary, and the read-time `fstat` check is what matters.
+- **Attachments on `--resume`:** observed working. A follow-up can extend R4.
+- **Attachment types and limits:**
+  - Only images and PDFs are accepted. A `.txt` was rejected before any session started.
+  - No ceiling was seen: 12 files and a 21 MB PNG were both accepted.
+  - Per Marcus's decision, the plugin allowlists `.png .jpg .jpeg .gif .webp .pdf` and sets its own limits: at most 10 files and 20 MB each.
+  - The cap maximum could not be observed. Use a plugin bound of 10000.
+- **CLI version trap:**
+  - Observed: the npm `bin/copilot` runs the newest version in the CLI's own package cache (`$COPILOT_CACHE_HOME/pkg/<platform>/`), not the installed one. Auto-update had already put 1.0.117 there.
+  - The plugin passes no `--no-auto-update`, so it runs whatever the user's cache holds.
+  - The capability gate must therefore read `copilot --version` from the same invocation path the plugin spawns. The gate does not pin the version.
+- **Other drift:**
+  - Observed: `session.error` is now parsed as an `error` event (fixed in Unit 1).
+  - `result.usage` carries no token counts, and `assistant.message` dropped `outputTokens` and `requestId`. The legacy envelope `tokens` field therefore reads `premiumRequests` only.
 
 ## High-Level Technical Design
 
@@ -274,7 +294,7 @@ stateDiagram-v2
   running --> finalizing: child close / error
   cancelling --> finalizing: child close
   finalizing --> completed: read usage, probe session, fold total
-  finalizing --> failed: same, with failure reason (no-output / credit-cap / error)
+  finalizing --> failed: same, with failure reason (no-output / error, plus cap note)
   finalizing --> cancelled: same, after cancel
   completed --> [*]
   failed --> [*]
@@ -287,7 +307,7 @@ stateDiagram-v2
 
 **Phase A: CLI contract**
 
-- [ ] **Unit 1: Live Copilot CLI probes and research-doc refresh**
+- [x] **Unit 1: Live Copilot CLI probes and research-doc refresh**
 
 **Goal:** Settle the questions help output leaves open, record them as fixtures, and refresh the research doc.
 
@@ -346,6 +366,7 @@ stateDiagram-v2
 - An attachment is accepted only if it meets all of these:
   - an absolute path, not starting with `--`;
   - a readable regular file with a link count of 1;
+  - an allowlisted image or PDF extension (`.png .jpg .jpeg .gif .webp .pdf`);
   - inside the canonical project directory, which is the workspace;
   - within the count and size limits.
 - The plugin passes the resolved real path, and re-checks it with `lstat` immediately before spawn.
@@ -385,7 +406,7 @@ stateDiagram-v2
 
 **Files:**
 - Create: `src/runtime/usage-store.ts` (directory setup, per-task reservation, defensive read and delete, record-cleanup unlink, process-exit cleanup, startup sweep)
-- Create: `src/runtime/usage-report.ts` (bounded parse into a normalized summary: credits from `totalNanoAiu`, premium requests, tokens, per-model, per-agent, partial flag)
+- Create: `src/runtime/usage-report.ts` (bounded parse into a normalized summary: credits from `totalNanoAiu`, trusted only when `aiCreditsStatus` is `complete`, premium requests, tokens, per-model, per-agent, partial flag)
 - Modify: `src/lib/ansi.ts` (control-character stripping helper)
 - Modify: `src/core/process.ts` and `src/runtime/process-core.ts` (create the directory and run the sweep in the non-blocking init region; add removal to teardown; thread `usageDir` through `ProcessResources`)
 - Modify: `src/hosts/v1.ts`, `src/hosts/v2.ts`, `src/core/tools.ts` (pass the usage directory to the tools)
@@ -465,9 +486,9 @@ stateDiagram-v2
 
 **Verification:** No path publishes a terminal state before enrichment, and every path publishes exactly once.
 
-- [ ] **Unit 5: Usage attribution, envelope, cap-stop reason and notice**
+- [ ] **Unit 5: Usage attribution, envelope, cap note and notice**
 
-**Goal:** Turn captured reports into per-task cost, the process total, the envelope union and the cap-stop reason.
+**Goal:** Turn captured reports into per-task cost, the process total, the envelope union and the cap note.
 
 **Requirements:** R10, R11, R12, R15 (accumulator)
 
@@ -476,7 +497,7 @@ stateDiagram-v2
 **Files:**
 - Create: `src/runtime/usage-accounting.ts` (a pure function plus a `processGlobal` store: per-session watermark, last report and clean-sequence flag; scope labelling; the running total with coverage and partial counts)
 - Modify: `src/runtime/envelope.ts` (the `usage` union and the `failure` field; `tokens` unchanged)
-- Modify: `src/runtime/subprocess.ts` (`failureReason` gains `credit-cap` with the cap value, detected per Unit 1's evidence)
+- Modify: `src/runtime/subprocess.ts` (the failure carries `cap` and `capMayHaveBeenReached` when a cap was set and the report's complete AI-credit spend is at or above it)
 - Modify: `src/runtime/notify.ts` (cap-stop sentence)
 - Test: `tests/usage-accounting.test.ts`, `tests/envelope.test.ts`, `tests/notify.test.ts`, `tests/subprocess.test.ts`
 
@@ -505,7 +526,7 @@ stateDiagram-v2
 
   No per-run figure is ever negative, and no run is credited more than the total grew.
 - Edge case (AE5): three tasks, one without usage. The total sums two and coverage notes that one is missing. A partial report marks the total partial.
-- Error path (AE6): cap-stop evidence produces `failure: { reason: 'credit-cap', cap: 30 }` in the envelope and a notice that names the cap. A generic failure without that evidence stays generic.
+- Error path (AE6): a failed run with cap 30 and a complete report of 31 credits produces `failure: { reason: 'error', cap: 30, capMayHaveBeenReached: true }`, and a notice that says the cap may have been reached. The same failure with an `unavailable` credit status, or under the cap, gets no cap note. A generic failure without that evidence stays generic.
 - Edge case (AE4): a task cancelled with no report gives `usage.state: 'unavailable'` and no zero values anywhere.
 - Integration: the total survives V2 `cleanupAll` and same-process reactivation, and resets with the process.
 
@@ -557,14 +578,14 @@ stateDiagram-v2
 
   | State | Row text |
   |---|---|
-  | running | no credits |
+  | running | no cost |
   | finished | credits |
   | partial | credits plus a partial mark |
   | no usage | "usage unavailable" |
-  | cap stop | the cap reason |
+  | failed with cap note | the failure plus "cap may have been reached" |
   | session scope | credits plus a "session total" mark |
 
-- Credits show to one decimal place, and a non-zero figure below 0.1 shows as `<0.1`. A real zero is never shown for missing data.
+- Rows and the title lead with the task's `primaryUnit`. Credits and premium requests both show to two decimal places (premium requests come in 0.25 steps). A non-zero figure below 0.01 shows as `<0.01`. The title keeps a separate total for each unit and shows only the units that have data. A real zero is never shown for missing data.
 - The title's total is labelled as observed session growth.
 - The detail view lists credits, premium requests, tokens, one line per model and per agent, the session ID and resumability.
 - The title carries the total and coverage. The empty alert shows the total when it is non-zero.
@@ -632,7 +653,8 @@ stateDiagram-v2
 
 | Risk | Mitigation |
 |------|------------|
-| Probes show no reliable cap-stop signal | R12 degrades to a generic failure noting the cap may have been hit. Marcus signs off in the Unit 1 PR. |
+| No observable cap-stop signal (confirmed in Unit 1) | R12 uses a generic failure plus a cap note when complete credit spend is at or above the cap (approved by Marcus). A distinct reason is a follow-up issue. |
+| The cap can't be verified on premium-request billing | The cap passes through, and the tool description and README say it binds only on AI-credit billing. The cap note needs a complete credit status, so it never fires on premium-request billing. |
 | Copilot doesn't write the report on cancel or error | Usage shows as unavailable with a specific reason, per R11. |
 | The report shape changes between CLI versions | A bounded, tolerant parser that ignores unknown fields; fixtures with provenance; Fro Bot's daily pass checks flags against the pinned CLI. |
 | Finalizing hangs on a slow filesystem | One finalizing deadline covers the read and the session probe; publish with `read-timeout` and `unknown` on timeout. |

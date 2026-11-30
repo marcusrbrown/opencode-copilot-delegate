@@ -40,11 +40,12 @@ The capability doc `docs/research/copilot-cli-capabilities-2026-04-27.md` is sta
 **Delegation controls**
 
 - R1. `copilot_delegate` accepts an optional reasoning effort with Copilot's levels: none, minimal, low, medium, high, xhigh, max. When it's omitted, the plugin passes nothing, and Copilot's own precedence applies (agent file, settings, CLI default).
-- R2. `copilot_delegate` accepts an optional AI-credit cap. It must be a finite integer, at least Copilot's minimum of 30 and at most a stated maximum. Any other value returns a structured error before anything is spawned. When the cap is omitted, the plugin imposes no cap.
+- R2. `copilot_delegate` accepts an optional AI-credit cap. It must be a finite integer, at least Copilot's minimum of 30 and at most a stated maximum. Any other value returns a structured error before anything is spawned. When the cap is omitted, the plugin imposes no cap. The cap binds only on accounts billed in AI credits; on premium-request billing it is passed through and has no observed effect, and the tool description and README say so.
 - R3. `copilot_delegate` accepts optional file attachments as a list of paths. Before anything is spawned, the plugin checks each path. A path that fails any check returns a structured error, and nothing is spawned. A path is accepted when:
   - it exists and is a regular file, not a directory or special file;
+  - it is an image or a PDF (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.pdf`), because Copilot rejects other types before starting a session;
   - it resolves, after symlinks, inside the workspace directory (`add_dir` is caller-supplied and unvalidated today, so it does not authorize uploads);
-  - the call stays within a count limit and a per-file size limit.
+  - the call stays within the plugin's own limits: at most 10 files and 20 MB each (Copilot showed no ceiling at 12 files or 21 MB).
   The plugin then passes Copilot the resolved real path.
 - R4. `copilot_resume` accepts the same reasoning effort and credit cap as `copilot_delegate`, with the same validation.
 - R5. The plugin adds no config surface for these controls. Defaults are Copilot's own, and every control value the plugin passes comes from the tool call.
@@ -59,25 +60,25 @@ The capability doc `docs/research/copilot-cli-capabilities-2026-04-27.md` is sta
 
 **Cost capture**
 
-- R10. Each delegation and each resume captures Copilot's usage report for its task: AI credits, premium requests, and input, output, cache and reasoning tokens, broken down by model and by subagent.
+- R10. Each delegation and each resume captures Copilot's usage report for its task: AI credits, premium requests, and input, output, cache and reasoning tokens, broken down by model and by subagent. Accounts are billed either in AI credits or in premium requests. The summary leads with AI credits when Copilot marks them complete (`aiCreditsStatus: complete`), and otherwise with premium requests. It always shows both when present.
 - R11. Once a task is terminal, the `copilot_output` result includes a usage summary.
   - When no usage is available (an early crash, a cancellation before Copilot wrote it, or a CLI that doesn't produce it), the result says so instead of reporting zero.
   - When Copilot reports that some calls lack cost, the summary is marked partial.
   - For a resumed session, the summary shows the cost this run added. When that can't be determined (Copilot's report is session-cumulative and no earlier report for the session is known), it shows the session's cumulative figure, labelled as a session total.
-- R12. A delegation that Copilot stops because it reached its credit cap reports that as a distinct reason naming the cap. The reason appears in the `copilot_output` result, the completion notice and `/copilot-status`.
+- R12. Live probes found no observable cap-stop signal (no exit code, stderr text, event or report field), and on premium-request billing the cap was never reached. Until a real capture exists, a failed run that had a cap set, and whose report shows AI-credit spend at or above it, keeps the generic failure reason, plus a note that the credit cap may have been reached. The note appears in the `copilot_output` result, the completion notice and `/copilot-status`. A distinct cap-stop reason is a follow-up (approved by Marcus, 2026-11-29).
 
 **`/copilot-status` display (V1 and V2 hosts alike)**
 
 - R13. Each task row shows its cost state:
   | Task state | Row shows |
   |---|---|
-  | Running | No credits |
-  | Finished with usage | Credits used |
-  | Finished, partial usage | Credits used, marked partial |
+  | Running | No cost |
+  | Finished with usage | Cost used, in the leading unit (R10) |
+  | Finished, partial usage | Cost used, marked partial |
   | Finished, no usage | Usage unavailable |
-  | Stopped at its credit cap | The cap-stop reason |
+  | Failed with the cap note (R12) | The failure, with the cap note |
 - R14. Selecting a finished task opens a detail view. It shows the task's credits, premium requests, tokens, one line per model and per subagent, its session ID, and whether the session is resumable. Selecting a running task still opens the cancel confirmation.
-- R15. The list title shows a running total of AI credits and premium requests for the server process.
+- R15. The list title shows a running total of AI credits and premium requests for the server process, each unit kept separately.
   - The total lives in memory and resets when the process restarts.
   - Tasks keep their share after their records are cleaned up.
   - The total counts each Copilot session once. It counts only tasks with usage and notes when some tasks lack usage or are partial. A session-total figure with no known baseline is left out of it.
@@ -133,7 +134,7 @@ The capability doc `docs/research/copilot-cli-capabilities-2026-04-27.md` is sta
 - Plan and autopilot modes, and fleet (parallel subagents): revisit after the visibility work.
 - A persistent channel to Copilot (`--acp` or `@microsoft/copilot-sdk`), with follow-up prompts and permission or `ask_user` relays: this needs its own brainstorm and a spike.
 - Permission profiles, newer agent frontmatter, and one OpenCode tool per Copilot agent (ideation S3 and S4).
-- Cost figures in the completion notice (it carries only the cap-stop reason, per R12), cost history across restarts, and live cost for running tasks.
+- Cost figures in the completion notice (it carries only the cap note, per R12), cost history across restarts, and live cost for running tasks.
 - A plugin-level default or required credit cap.
 - A deny-list of sensitive files for attachments.
 - Cloud delegation through GitHub's coding-agent Tasks API (preview, Business and Enterprise only).
@@ -165,12 +166,14 @@ The capability doc `docs/research/copilot-cli-capabilities-2026-04-27.md` is sta
 
 ### Deferred to Planning
 
-- [Affects R4][Needs research] Does Copilot accept attachments on a resumed session? If it does, extend R4 to attachments.
-- [Affects R11, R12][Needs research] Does Copilot write the usage report on cancellation and on a cap stop? How is a cap stop told apart from other failures: by the exit code, a JSONL event, or the report itself?
-- [Affects R11, R15][Needs research] Confirm that the usage report is session-cumulative on resume (release notes say prior spend counts toward the cap).
-- [Affects R8][Needs research] When has Copilot persisted a session well enough that resume can recover it?
-- [Affects R3, R2][Technical] What are the exact attachment count and size limits, and the credit-cap maximum?
-- [Affects R20][Technical] Which live prompt keeps the JSONL capture cheap, and how is it scrubbed to the existing fixture standard?
+Resolved by the Unit 1 live probes on CLI 1.0.116 (2026-11-29, `docs/research/copilot-cli-1.0.116-live-probes-2026-11-29.md`):
+
+- [Affects R4] Attachments work on a resumed session; extending R4 is a follow-up.
+- [Affects R11, R12] The report is written on success, SIGTERM and model or auth errors, but not on pre-flight rejections. No cap-stop signal is observable (see R12).
+- [Affects R11, R15] The report is session-cumulative on resume.
+- [Affects R8] A session is resumable once its `events.jsonl` exists, even after a model error.
+- [Affects R3, R2] Copilot showed no attachment ceiling (12 files, 21 MB were accepted) and the cap maximum was not observable. The plugin sets 10 files, 20 MB each, and a cap bound of 10000.
+- [Affects R20] The capture uses `mai-code-1.1-flash` with a one-word prompt. The fixtures are scrubbed by `scripts/probe-scrub.ts` and checked by `tests/fixtures-scrub.test.ts`.
 
 Resolved by planning research (2026-11-29, Copilot CLI release notes and 1.0.117 help): flags arrived in `--reasoning-effort` 1.0.4, `--attachment` 1.0.41, `--session-id` 1.0.51, `--max-ai-credits` 1.0.67, `--usage-output-file` 1.0.80, and R6a sets the older-CLI policy. An explicit `--reasoning-effort` wins over agent frontmatter (1.0.88). The task ID stays separate from the Copilot session ID, because several tasks can share one session.
 
