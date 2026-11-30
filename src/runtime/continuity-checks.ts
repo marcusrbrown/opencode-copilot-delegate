@@ -1,6 +1,6 @@
 import { realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve, sep } from 'node:path'
+import { isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { isErrnoException } from '../lib/errno'
 
 const copilotSessionUuidPattern =
@@ -49,8 +49,9 @@ export async function resolveCanonicalOperatorHome(
 }
 
 // A caller-supplied config_dir may only confirm the operator home: both sides
-// are canonicalized (realpath, falling back to resolve on ENOENT) so symlinks to
-// the home compare equal and workspace-controlled lookalikes do not.
+// are canonicalized (realpath of the deepest existing parent plus the missing
+// suffix) so symlinks to the home compare equal and workspace-controlled
+// lookalikes do not.
 export async function confirmOperatorHome(
   explicit: string | undefined,
   env?: HomeEnv,
@@ -73,18 +74,50 @@ export async function confirmOperatorHome(
 }
 
 // realpath of the absolute, unnormalized path, so `..` after a symlink follows
-// the symlink like the kernel does. Only ENOENT falls back to a lexical resolve.
+// the symlink like the kernel does. On ENOENT the deepest existing parent is
+// canonicalized and the missing suffix is appended, so a symlink followed by
+// `..` never collapses lexically into a different directory.
 async function canonicalPath(
   path: string,
 ): Promise<{ path: string } | { code: string }> {
+  const absolute = absoluteUnnormalized(path)
   try {
-    return { path: await realpath(absoluteUnnormalized(path)) }
+    return { path: await realpath(absolute) }
   } catch (e) {
     if (isErrnoException(e) && e.code === 'ENOENT') {
-      return { path: resolve(absoluteUnnormalized(path)) }
+      return canonicalizeMissingPath(absolute)
     }
-    return { code: isErrnoException(e) ? (e.code ?? 'UNKNOWN') : 'UNKNOWN' }
+    return errnoCode(e)
   }
+}
+
+async function canonicalizeMissingPath(
+  absolute: string,
+): Promise<{ path: string } | { code: string }> {
+  const { root } = parse(absolute)
+  const segments = absolute
+    .slice(root.length)
+    .split(sep)
+    .filter((segment) => segment !== '' && segment !== '.')
+
+  for (let existing = segments.length - 1; existing >= 0; existing -= 1) {
+    const suffix = segments.slice(existing)
+    // The kernel fails with ENOENT on a `..` that follows a missing component.
+    if (suffix.includes('..')) return { code: 'ENOENT' }
+    try {
+      const parent = await realpath(
+        root + segments.slice(0, existing).join(sep),
+      )
+      return { path: join(parent, ...suffix) }
+    } catch (e) {
+      if (!(isErrnoException(e) && e.code === 'ENOENT')) return errnoCode(e)
+    }
+  }
+  return { code: 'ENOENT' }
+}
+
+function errnoCode(e: unknown): { code: string } {
+  return { code: isErrnoException(e) ? (e.code ?? 'UNKNOWN') : 'UNKNOWN' }
 }
 
 // Evidence that a session is resumable. CLI 1.0.116 creates session.db lazily
