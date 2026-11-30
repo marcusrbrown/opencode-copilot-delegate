@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -325,6 +326,87 @@ describe('V2 setup', () => {
         join(process.env.XDG_CACHE_HOME ?? '', 'opencode', 'copilot-delegate'),
       ),
     ).toBe(false)
+  })
+})
+
+describe('V2 copilot_resume prompt forwarding', () => {
+  const SESSION_ID = '123e4567-e89b-12d3-a456-426614174000'
+
+  // Fake CLI over a real session store. It logs every argv element (one per
+  // line) and only completes when a --prompt= element is present.
+  function setupResumeFake(): { argvLog: string } {
+    const resumeBin = tempDir('host-v2-resume-bin-')
+    const home = tempDir('host-v2-copilot-home-')
+    mkdirSync(join(home, 'session-state', SESSION_ID), { recursive: true })
+    writeFileSync(join(home, 'session-state', SESSION_ID, 'events.jsonl'), '')
+    const argvLog = join(resumeBin, 'argv.log')
+    writeFileSync(
+      join(resumeBin, 'copilot'),
+      `#!/usr/bin/env bash
+: > "$(dirname "$0")/argv.log"
+has_prompt=0
+for arg in "$@"; do
+  printf '%s\\n' "$arg" >> "$(dirname "$0")/argv.log"
+  case "$arg" in --prompt=*) has_prompt=1 ;; esac
+done
+if [ "$has_prompt" -eq 0 ]; then
+  echo "No prompt provided. Run in an interactive terminal or provide a prompt with -p or via standard in." >&2
+  exit 1
+fi
+printf '%s\\n' '{"type":"assistant.message","data":{"messageId":"m","content":"resumed","toolRequests":[]}}'
+printf '%s\\n' '{"type":"result","sessionId":"${SESSION_ID}","exitCode":0,"usage":{}}'
+`,
+    )
+    chmodSync(join(resumeBin, 'copilot'), 0o755)
+    cleanups.push(
+      overrideEnv(['PATH', 'COPILOT_HOME', 'COPILOT_CONFIG_DIR'], {
+        PATH: `${resumeBin}:${process.env.PATH ?? ''}`,
+        COPILOT_HOME: home,
+        COPILOT_CONFIG_DIR: undefined,
+      }),
+    )
+    return { argvLog }
+  }
+
+  async function resumeViaV2(
+    fake: ReturnType<typeof fakeContext>,
+    args: Record<string, unknown>,
+  ): Promise<{ status: unknown }> {
+    const started = await tool(fake, 'copilot_resume').execute(
+      { target_id: SESSION_ID, ...args },
+      toolContext('parent'),
+    )
+    const { task_id: taskId, error } = JSON.parse(started.content) as {
+      task_id?: string
+      error?: string
+    }
+    expect(error).toBeUndefined()
+    expect(taskId).toStartWith('cpl_')
+    const out = await tool(fake, 'copilot_output').execute(
+      { task_id: taskId, block: true, timeout_ms: 5000 },
+      toolContext('parent'),
+    )
+    return JSON.parse(out.content) as { status: unknown }
+  }
+
+  it('forwards an explicit prompt and the default through the registered V2 tool, and each run completes', async () => {
+    const { argvLog } = setupResumeFake()
+    const fake = fakeContext(tempDir('host-v2-ws-'))
+    await activate(fake)
+
+    const explicit = await resumeViaV2(fake, {
+      prompt: 'Finish the --refactor',
+    })
+    expect(explicit.status).toBe('complete')
+    expect(readFileSync(argvLog, 'utf8').split('\n')).toContain(
+      '--prompt=Finish the --refactor',
+    )
+
+    const omitted = await resumeViaV2(fake, {})
+    expect(omitted.status).toBe('complete')
+    expect(readFileSync(argvLog, 'utf8').split('\n')).toContain(
+      '--prompt=Continue where you left off.',
+    )
   })
 })
 

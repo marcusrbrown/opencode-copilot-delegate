@@ -12,6 +12,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -1017,6 +1018,31 @@ describe('resume prompt (CLI 1.0.116 requires a prompt for non-interactive resum
     expect(promptSchema.safeParse('go on').success).toBe(true)
   })
 
+  it('launchResume rejects an empty-string prompt with a structured error before spawning', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'resume-empty-launch-'))
+    tempPaths.push(cwd)
+    const { binDir, configDir } = makeFakeResumeBin()
+    const marker = join(cwd, 'spawned.txt')
+    writeFileSync(
+      join(binDir, 'copilot'),
+      `#!/usr/bin/env bash\n: > ${marker}\nexit 0\n`,
+    )
+    process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+    process.env.COPILOT_HOME = configDir
+
+    const result = await launchResume({
+      client: makeMockClient(),
+      directory: cwd,
+      sessionID: 'empty-prompt-session',
+      targetId: VALID_UUID,
+      prompt: '',
+    })
+
+    expect(result).toEqual({ error: expect.stringContaining('prompt') })
+    await delay(50)
+    expect(existsSync(marker)).toBe(false)
+  })
+
   it('the fake CLI reproduces the real failure when the prompt is missing', async () => {
     const { binDir } = makeFakeResumeBin()
     const proc = Bun.spawnSync({
@@ -1398,9 +1424,15 @@ exit 1
 
 describe('delegate and resume share one Copilot home', () => {
   // Fake copilot with a real session store at $COPILOT_HOME/session-state.
-  //   --prompt=...     (delegate) creates session VALID_UUID, emits its result
-  //   --resume=<uuid>  resumes only if that session exists in the store
-  //   --resume=<name>  resumes if any session exists in the store
+  // The mode is decided once, and --resume always wins over --prompt (a resume
+  // also carries a prompt; it must never fall into delegate mode):
+  //   --resume=<x>          resume only. Looks up <x> as a session UUID dir with
+  //                         events.jsonl, else as the recorded name in some
+  //                         session's workspace.yaml. Never writes to the store;
+  //                         a miss prints the CLI's no-match error and exits 1.
+  //   --prompt=... (alone)  delegate: creates session VALID_UUID named
+  //                         "my-session" and emits its result
+  //   neither               "No prompt provided", exit 1
   function makeSessionStoreBin(): string {
     const binDir = mkdtempSync(join(tmpdir(), 'resume-store-bin-'))
     tempPaths.push(binDir)
@@ -1408,29 +1440,46 @@ describe('delegate and resume share one Copilot home', () => {
     writeFileSync(
       copilotPath,
       `#!/usr/bin/env bash
-mode=""
-target=""
+resume_target=""
+has_resume=0
+has_prompt=0
 for arg in "$@"; do
   case "$arg" in
-    --prompt=*) mode="delegate" ;;
-    --resume=*) mode="resume"; target="\${arg#--resume=}" ;;
+    --prompt=*) has_prompt=1 ;;
+    --resume=*) has_resume=1; resume_target="\${arg#--resume=}" ;;
   esac
 done
 result() {
-  printf '%s\\n' '{"type":"result","sessionId":"${VALID_UUID}","exitCode":0,"usage":{}}'
+  printf '%s\\n' '{"type":"result","sessionId":"'"$1"'","exitCode":0,"usage":{}}'
 }
-if [ "$mode" = "delegate" ]; then
-  mkdir -p "$COPILOT_HOME/session-state/${VALID_UUID}"
-  : > "$COPILOT_HOME/session-state/${VALID_UUID}/events.jsonl"
-  result
+store="$COPILOT_HOME/session-state"
+if [ "$has_resume" -eq 1 ]; then
+  if [ "$has_prompt" -eq 0 ]; then
+    echo "No prompt provided. Run in an interactive terminal or provide a prompt with -p or via standard in." >&2
+    exit 1
+  fi
+  if [ -f "$store/$resume_target/events.jsonl" ]; then
+    result "$resume_target"
+    exit 0
+  fi
+  for meta in "$store"/*/workspace.yaml; do
+    [ -f "$meta" ] || continue
+    if [ "$(sed -n 's/^name: //p' "$meta")" = "$resume_target" ]; then
+      result "$(basename "$(dirname "$meta")")"
+      exit 0
+    fi
+  done
+  echo "Error: No session, task, or name matched '$resume_target'" >&2
+  exit 1
+fi
+if [ "$has_prompt" -eq 1 ]; then
+  mkdir -p "$store/${VALID_UUID}"
+  : > "$store/${VALID_UUID}/events.jsonl"
+  printf 'name: my-session\\n' > "$store/${VALID_UUID}/workspace.yaml"
+  result "${VALID_UUID}"
   exit 0
 fi
-if [ -f "$COPILOT_HOME/session-state/$target/events.jsonl" ] || \\
-   { [ "$target" = "my-session" ] && ls "$COPILOT_HOME"/session-state/*/events.jsonl >/dev/null 2>&1; }; then
-  result
-  exit 0
-fi
-echo "Error: No session, task, or name matched '$target'" >&2
+echo "No prompt provided. Run in an interactive terminal or provide a prompt with -p or via standard in." >&2
 exit 1
 `,
     )
@@ -1509,6 +1558,74 @@ exit 1
       }
     } finally {
       process.chdir(originalCwd)
+    }
+  })
+
+  it('resuming an unknown name fails with the CLI no-match error and creates no session', async () => {
+    const binDir = makeSessionStoreBin()
+    process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+    const home = mkdtempSync(join(tmpdir(), 'resume-unknown-home-'))
+    const workspace = mkdtempSync(join(tmpdir(), 'resume-unknown-ws-'))
+    tempPaths.push(home, workspace)
+    process.env.COPILOT_HOME = home
+    const ctx = makeToolContext({ directory: workspace, worktree: workspace })
+
+    // Given an empty store, an unknown name must fail, not fall into delegate mode
+    const resume = createResumeTool({
+      client: makeMockClient(),
+      directory: workspace,
+      failureWindowMs: 5000,
+    })
+    const result = expectObject(
+      await resume.execute({ target_id: 'no-such-name' }, ctx),
+    )
+
+    expect(result.error).toBe("Session not found: 'no-such-name'")
+    expect(result.task_id).toBeUndefined()
+    expect(existsSync(join(home, 'session-state'))).toBe(false)
+  })
+
+  it('an unknown name still fails after a real delegation, and the store keeps only the delegated session', async () => {
+    const binDir = makeSessionStoreBin()
+    process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+    const home = mkdtempSync(join(tmpdir(), 'resume-unknown2-home-'))
+    const workspace = mkdtempSync(join(tmpdir(), 'resume-unknown2-ws-'))
+    tempPaths.push(home, workspace)
+    process.env.COPILOT_HOME = home
+    const ctx = makeToolContext({ directory: workspace, worktree: workspace })
+
+    const delegate = createDelegateTool({
+      client: makeMockClient(),
+      description: '',
+      directory: workspace,
+    })
+    const delegated = expectObject(
+      await delegate.execute({ prompt: 'make a session' }, ctx),
+    )
+    expect(
+      (await blockForOutput(delegated.task_id as string, workspace)).status,
+    ).toBe('complete')
+    expect(readdirSync(join(home, 'session-state'))).toEqual([VALID_UUID])
+
+    const resume = createResumeTool({
+      client: makeMockClient(),
+      directory: workspace,
+      failureWindowMs: 5000,
+    })
+    const result = expectObject(
+      await resume.execute({ target_id: 'other-name' }, ctx),
+    )
+
+    expect(result.error).toBe("Session not found: 'other-name'")
+    expect(readdirSync(join(home, 'session-state'))).toEqual([VALID_UUID])
+
+    // The recorded name and the UUID both resolve
+    for (const target of ['my-session', VALID_UUID]) {
+      const ok = expectObject(await resume.execute({ target_id: target }, ctx))
+      expect(ok.error).toBeUndefined()
+      const envelope = await blockForOutput(ok.task_id as string, workspace)
+      expect(envelope.status).toBe('complete')
+      expect(envelope.copilot_session_id).toBe(VALID_UUID)
     }
   })
 
