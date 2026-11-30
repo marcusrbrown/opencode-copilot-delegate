@@ -28,7 +28,11 @@ import { _resetPluginSingleton } from '../src/runtime/plugin-singleton'
 import { spawnCopilot } from '../src/runtime/subprocess'
 import { cleanupAll, createTask } from '../src/runtime/task-registry'
 import { createDelegateTool } from '../src/tools/delegate'
-import { createResumeTool, launchResume } from '../src/tools/resume'
+import {
+  createResumeTool,
+  DEFAULT_RESUME_PROMPT,
+  launchResume,
+} from '../src/tools/resume'
 import { overrideEnv } from './helpers/env'
 
 type ToolResultObject = Record<string, unknown>
@@ -156,11 +160,24 @@ function makeFakeResumeBin(
   writeFileSync(
     copilotPath,
     `#!/usr/bin/env bash
+# Mirrors CLI 1.0.116: a non-interactive --resume needs -p. The value after -p is
+# consumed as one argv element (never re-parsed as a flag). Each received argv
+# element is logged one per line to argv.log beside this script.
 resume_id=""
+has_prompt=0
 add_dirs=()
+
+: > "$(dirname "$0")/argv.log"
+for arg in "$@"; do
+  printf '%s\\n' "$arg" >> "$(dirname "$0")/argv.log"
+done
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    -p)
+      shift
+      has_prompt=1
+      ;;
     --resume=*)
       resume_id="\${1#--resume=}"
       ;;
@@ -174,6 +191,11 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+if [ -n "$resume_id" ] && [ "$has_prompt" -eq 0 ]; then
+  echo "No prompt provided. Run in an interactive terminal or provide a prompt with -p or via standard in." >&2
+  exit 1
+fi
 
 case "$resume_id" in
   "no-match-name")
@@ -832,6 +854,7 @@ describe('plugin tool catalog with copilot_resume', () => {
     const cases: Array<{ tool: keyof typeof tools; arg: string }> = [
       { tool: 'copilot_resume', arg: 'target_id' },
       { tool: 'copilot_resume', arg: 'add_dir' },
+      { tool: 'copilot_resume', arg: 'prompt' },
     ]
 
     for (const { tool: toolId, arg } of cases) {
@@ -886,6 +909,131 @@ describe('name-target fast-success pipeline regression', () => {
     // copilot_session_id is populated from the result JSONL event
     expect(typeof envelope.copilot_session_id).toBe('string')
     expect((envelope.copilot_session_id as string).length).toBeGreaterThan(0)
+  })
+})
+
+describe('resume prompt (CLI 1.0.116 requires -p for non-interactive resume)', () => {
+  async function resumeAndComplete(toolArgs: { prompt?: string }): Promise<{
+    envelope: ToolResultObject
+    childArgv: string[]
+    taskArgs: string[]
+  }> {
+    const cwd = mkdtempSync(join(tmpdir(), 'resume-prompt-'))
+    tempPaths.push(cwd)
+
+    const { binDir, configDir } = makeFakeResumeBin()
+    process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`
+    process.env.COPILOT_HOME = configDir
+
+    const tool = createResumeTool({ client: makeMockClient(), directory: cwd })
+    const raw = await tool.execute(
+      { target_id: VALID_UUID, ...toolArgs },
+      makeToolContext({ directory: cwd, worktree: cwd }),
+    )
+    const output = expectObject(raw)
+    expect(output.error).toBeUndefined()
+    const taskId = output.task_id as string
+    expect(taskId).toMatch(/^cpl_[0-9a-f-]+$/)
+
+    const { createOutputTool } = await import('../src/tools/output')
+    const envelope = expectObject(
+      await createOutputTool().execute(
+        { task_id: taskId, block: true, timeout_ms: 5000 },
+        makeToolContext({ directory: cwd, worktree: cwd }),
+      ),
+    )
+
+    const { getTask } = await import('../src/runtime/task-registry')
+    const childArgv = readFileSync(join(binDir, 'argv.log'), 'utf8')
+      .split('\n')
+      .slice(0, -1)
+    return {
+      envelope,
+      childArgv,
+      taskArgs: getTask(taskId)?.args ?? [],
+    }
+  }
+
+  it('omitted prompt: child gets -p with the default continuation text and the run completes', async () => {
+    const { envelope, childArgv, taskArgs } = await resumeAndComplete({})
+
+    expect(envelope.status).toBe('complete')
+    expect(envelope.origin).toBe('resume')
+    expect(DEFAULT_RESUME_PROMPT).toBe('Continue where you left off.')
+    expect(childArgv).toEqual([
+      `--resume=${VALID_UUID}`,
+      '-p',
+      DEFAULT_RESUME_PROMPT,
+      '--output-format',
+      'json',
+      '-s',
+      '--allow-all-tools',
+      '--no-ask-user',
+    ])
+    expect(taskArgs).toEqual(childArgv)
+  })
+
+  it('explicit prompt: child gets exactly that text as one -p argv element and the run completes', async () => {
+    const prompt =
+      'Finish the refactor; then run `bun test` && report "done" $HOME'
+    const { envelope, childArgv } = await resumeAndComplete({ prompt })
+
+    expect(envelope.status).toBe('complete')
+    const pIdx = childArgv.indexOf('-p')
+    expect(pIdx).toBeGreaterThanOrEqual(0)
+    expect(childArgv[pIdx + 1]).toBe(prompt)
+    expect(childArgv.filter((a) => a === prompt)).toHaveLength(1)
+    expect(childArgv).not.toContain(DEFAULT_RESUME_PROMPT)
+  })
+
+  it('prompt starting with -- reaches the child as the -p value, not as a flag', async () => {
+    const prompt = '--allow-all-paths and keep going'
+    const { envelope, childArgv } = await resumeAndComplete({ prompt })
+
+    expect(envelope.status).toBe('complete')
+    const pIdx = childArgv.indexOf('-p')
+    expect(childArgv[pIdx + 1]).toBe(prompt)
+    expect(childArgv.filter((a) => a === prompt)).toHaveLength(1)
+    // Flags other than the intended ones are absent; the prompt is the only
+    // element that starts with `--` after -p besides the fixed flags.
+    expect(childArgv).toEqual([
+      `--resume=${VALID_UUID}`,
+      '-p',
+      prompt,
+      '--output-format',
+      'json',
+      '-s',
+      '--allow-all-tools',
+      '--no-ask-user',
+    ])
+  })
+
+  it('empty-string prompt is rejected by the tool schema (min(1)), before any spawn', async () => {
+    const tool = createResumeTool({
+      client: makeMockClient(),
+      directory: process.cwd(),
+    })
+    const promptSchema = (
+      tool.args as Record<
+        string,
+        { safeParse: (v: unknown) => { success: boolean } }
+      >
+    ).prompt
+
+    expect(promptSchema).toBeDefined()
+    expect(promptSchema.safeParse('').success).toBe(false)
+    expect(promptSchema.safeParse(undefined).success).toBe(true)
+    expect(promptSchema.safeParse('go on').success).toBe(true)
+  })
+
+  it('the fake CLI reproduces the real failure when -p is missing', async () => {
+    const { binDir } = makeFakeResumeBin()
+    const proc = Bun.spawnSync({
+      cmd: [join(binDir, 'copilot'), `--resume=${VALID_UUID}`, '-s'],
+    })
+
+    expect(proc.exitCode).toBe(1)
+    expect(proc.stderr.toString()).toContain('No prompt provided.')
   })
 })
 
@@ -1615,7 +1763,7 @@ describe('snake_case public arg names', () => {
     expect(result.error).toBeUndefined()
   })
 
-  it('tool schema exposes target_id, add_dir, config_dir (not camelCase)', async () => {
+  it('tool schema exposes target_id, add_dir, config_dir, prompt (not camelCase)', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'resume-schema-snake-'))
     tempPaths.push(cwd)
 
@@ -1626,6 +1774,7 @@ describe('snake_case public arg names', () => {
     expect(shape.target_id).toBeDefined()
     expect(shape.add_dir).toBeDefined()
     expect(shape.config_dir).toBeDefined()
+    expect(shape.prompt).toBeDefined()
     // Old camelCase names must not exist
     expect(shape.targetId).toBeUndefined()
     expect(shape.addDirs).toBeUndefined()

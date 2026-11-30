@@ -273,6 +273,12 @@ describe('V2 setup', () => {
       expect(
         ((v2Schema.required as string[] | undefined) ?? []).sort(),
       ).toEqual(required)
+
+      if (added.name === 'copilot_resume') {
+        const properties = v2Schema.properties as Record<string, unknown>
+        expect(Object.keys(properties)).toContain('prompt')
+        expect(v2Schema.required as string[]).not.toContain('prompt')
+      }
     }
   })
 
