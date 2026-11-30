@@ -1,4 +1,4 @@
-import { describe, expect, it, spyOn } from 'bun:test'
+import { afterEach, describe, expect, it, spyOn } from 'bun:test'
 import {
   appendFileSync,
   lstatSync,
@@ -20,9 +20,19 @@ import {
   reapOrphans,
 } from '../src/runtime/orphan-reaper'
 
+const tempDirs: string[] = []
+
 function makeTempDir(): string {
-  return mkdtempSync(join(tmpdir(), 'orphan-reaper-test-'))
+  const dir = mkdtempSync(join(tmpdir(), 'orphan-reaper-test-'))
+  tempDirs.push(dir)
+  return dir
 }
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 function writePidFile(
   filePath: string,

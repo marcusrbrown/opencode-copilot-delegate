@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
 import {
   existsSync,
   constants as fsConstants,
@@ -24,9 +24,19 @@ import {
   unlinkPidFile,
 } from '../src/runtime/pid-file'
 
+const tempDirs: string[] = []
+
 function makeTempDir(): string {
-  return mkdtempSync(join(tmpdir(), 'pid-file-test-'))
+  const dir = mkdtempSync(join(tmpdir(), 'pid-file-test-'))
+  tempDirs.push(dir)
+  return dir
 }
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 describe('pid-file', () => {
   describe('path resolution', () => {
