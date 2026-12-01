@@ -56,6 +56,14 @@ env:
     Copilot CLI as background subprocesses and exposes copilot_* tools plus an
     opt-in TUI half). Read AGENTS.md and .github/copilot-instructions.md first.
 
+    Review the diff between this PR's base and the checked-out head. The base
+    comes from the GitHub event, not from the repository's default branch:
+    branch `${{ github.event.pull_request.base.ref }}` at commit
+    `${{ github.event.pull_request.base.sha }}`. Fetch that commit if it is
+    missing. Whatever review method or skill you use, pass it this base
+    explicitly (for example `base:${{ github.event.pull_request.base.sha }}`),
+    and never let it fall back to the default branch.
+
     Do NOT run repository-wide build, lint, typecheck, or test commands
     (`bun run build`, `bun run lint`, `bun run typecheck`, `bun test`,
     `bun run test:unit`, `bun run test:tui`); the CI workflow owns those gates
