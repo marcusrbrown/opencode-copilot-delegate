@@ -91,29 +91,42 @@ async function canonicalPath(
   }
 }
 
+// Windows accepts `/` as well as `\`, so both must split: a `/` spelling must
+// not hide a junction from the walk. On POSIX a backslash is a filename byte.
+const pathSeparator = sep === '\\' ? /[\\/]/ : sep
+
 async function canonicalizeMissingPath(
   absolute: string,
 ): Promise<{ path: string } | { code: string }> {
   const { root } = parse(absolute)
   const segments = absolute
     .slice(root.length)
-    .split(sep)
+    .split(pathSeparator)
     .filter((segment) => segment !== '' && segment !== '.')
 
-  for (let existing = segments.length - 1; existing >= 0; existing -= 1) {
-    const suffix = segments.slice(existing)
-    // The kernel fails with ENOENT on a `..` that follows a missing component.
-    if (suffix.includes('..')) return { code: 'ENOENT' }
+  // A prefix resolves only if every shorter prefix does, so the deepest
+  // existing prefix is found by binary search: O(log n) lookups however many
+  // components are missing. The full path is already known to be ENOENT.
+  let low = 0
+  let high = segments.length - 1
+  let deepest: { length: number; path: string } | undefined
+  while (low <= high) {
+    const length = Math.floor((low + high) / 2)
     try {
-      const parent = await realpath(
-        root + segments.slice(0, existing).join(sep),
-      )
-      return { path: join(parent, ...suffix) }
+      const path = await realpath(root + segments.slice(0, length).join(sep))
+      deepest = { length, path }
+      low = length + 1
     } catch (e) {
       if (!(isErrnoException(e) && e.code === 'ENOENT')) return errnoCode(e)
+      high = length - 1
     }
   }
-  return { code: 'ENOENT' }
+  if (deepest === undefined) return { code: 'ENOENT' }
+
+  const suffix = segments.slice(deepest.length)
+  // The kernel fails with ENOENT on a `..` that follows a missing component.
+  if (suffix.includes('..')) return { code: 'ENOENT' }
+  return { path: join(deepest.path, ...suffix) }
 }
 
 function errnoCode(e: unknown): { code: string } {

@@ -231,11 +231,68 @@ describe('continuity-checks', () => {
         const result = await confirmOperatorHome(`${root}/link/../missing`, {
           COPILOT_HOME: join(realpathSync(root), 'missing'),
         })
-        expect(result).toHaveProperty('error')
+        // A mismatch, not a resolution failure, and no path is echoed.
+        expect(result).toEqual({
+          error: expect.stringContaining(
+            "config_dir is not the operator's Copilot home",
+          ),
+        })
+        expect(JSON.stringify(result)).not.toContain(root)
       } finally {
         rmSync(root, { recursive: true, force: true })
       }
     })
+
+    it('should confirm an equivalent missing config_dir with two missing components', async () => {
+      const root = makeTempDir()
+      const real = join(root, 'real')
+      mkdirSync(join(real, 'sub'), { recursive: true })
+      symlinkSync(join(real, 'sub'), join(root, 'link'))
+      const home = join(realpathSync(real), 'missing', 'copilot')
+      try {
+        await expect(
+          confirmOperatorHome(`${root}/link/../missing/copilot`, {
+            COPILOT_HOME: home,
+          }),
+        ).resolves.toEqual({ homeDir: home })
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+
+    it('should find the deepest existing parent of a deeply missing home', async () => {
+      const root = makeTempDir()
+      const missing = Array.from({ length: 40 }, (_, i) => `m${i}`)
+      try {
+        await expect(
+          confirmOperatorHome(undefined, {
+            COPILOT_HOME: join(root, ...missing),
+          }),
+        ).resolves.toEqual({ homeDir: join(realpathSync(root), ...missing) })
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+
+    it.skipIf(process.platform !== 'win32')(
+      'should resolve a junction when the missing leaf is spelled with mixed separators',
+      async () => {
+        const root = makeTempDir()
+        const real = join(root, 'real')
+        mkdirSync(real)
+        symlinkSync(real, join(root, 'link'), 'junction')
+        const home = join(realpathSync(real), 'missing')
+        try {
+          await expect(
+            confirmOperatorHome(`${root}\\link/missing`, {
+              COPILOT_HOME: `${root}\\link\\missing`,
+            }),
+          ).resolves.toEqual({ homeDir: home })
+        } finally {
+          rmSync(root, { recursive: true, force: true })
+        }
+      },
+    )
 
     it('should return a structured error when .. follows a missing component', async () => {
       const home = makeTempDir()
