@@ -163,6 +163,23 @@ poll() { # poll <description> <command...>: run until success or timeout
 case "$host" in
   v1)
     printf '{"$schema":"https://opencode.ai/config.json","plugin":["%s"]}\n' "$entry_url" > "$project/opencode.json"
+    # V1 installs its own SDK (@opencode-ai/plugin, same version as the host)
+    # into each config directory (OPENCODE_CONFIG_DIR and the global
+    # $XDG_CONFIG_HOME/opencode) before it loads plugins. It does that inside
+    # the Bun binary against a 12 MB packument and spends about two minutes
+    # per directory, longer than the load timeout; npm does the same install
+    # in seconds. Seed both so the host finds them satisfied. This installs
+    # the host's SDK, not the plugin's, so what the check proves is unchanged.
+    say "seeding the host's SDK into its config dirs"
+    for config_dir in "$work/config" "$work/xdg/config/opencode"; do
+      mkdir -p "$config_dir"
+      printf '{"dependencies":{"@opencode-ai/plugin":"%s"}}\n' "$version" > "$config_dir/package.json"
+      (
+        cd "$config_dir"
+        NPM_CONFIG_USERCONFIG="$work/npmrc-user" NPM_CONFIG_GLOBALCONFIG="$work/npmrc-global" \
+          npm install --no-audit --no-fund --no-progress --ignore-scripts > "$work/npm-seed.log" 2>&1
+      ) || { cat "$work/npm-seed.log" >&2; die "seeding the host SDK failed"; }
+    done
     start_host
     v1_tool_ids() {
       curl -fsS -m 20 --get --data-urlencode "directory=$project" \
