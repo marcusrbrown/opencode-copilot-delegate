@@ -96,7 +96,8 @@
   "overrides": {
     "@opentui/core": "0.8.4",
     "zod": "^4.6.7",
-    "brace-expansion@2": "^2.1.8"
+    "brace-expansion@2": "^2.1.8",
+    "cross-spawn@7": "^7.1.2"
   },
   "peerDependenciesMeta": {
     "@opencode-ai/plugin": {
