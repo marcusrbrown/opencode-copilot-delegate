@@ -62,7 +62,10 @@ env:
     `${{ github.event.pull_request.base.sha }}`. Fetch that commit if it is
     missing. Whatever review method or skill you use, pass it this base
     explicitly (for example `base:${{ github.event.pull_request.base.sha }}`),
-    and never let it fall back to the default branch.
+    and never let it fall back to the default branch. For a direct diff, use
+    the three-dot form `git diff ${{ github.event.pull_request.base.sha }}...HEAD`
+    so it starts at the merge base; a two-endpoint diff shows changes made
+    only on the target branch as PR reversions.
 
     Do NOT run repository-wide build, lint, typecheck, or test commands
     (`bun run build`, `bun run lint`, `bun run typecheck`, `bun test`,
