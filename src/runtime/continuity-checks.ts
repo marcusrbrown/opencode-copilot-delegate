@@ -1,6 +1,6 @@
 import { realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join, parse, resolve, sep } from 'node:path'
+import { isAbsolute, join, normalize, parse, resolve, sep } from 'node:path'
 import { isErrnoException } from '../lib/errno'
 
 const copilotSessionUuidPattern =
@@ -60,10 +60,10 @@ export async function confirmOperatorHome(
   if ('error' in home || explicit === undefined) return home
 
   const requested = await canonicalPath(explicit)
-  if ('code' in requested) {
-    return { error: `Could not resolve config_dir (${requested.code})` }
-  }
-  if (requested.path !== home.homeDir) {
+  // One rejection for an unresolvable and a mismatching config_dir, so a caller
+  // learns nothing about the filesystem beyond "not the operator's home".
+  // Detailed errno codes stay on the operator-configured home above.
+  if ('code' in requested || requested.path !== home.homeDir) {
     // Deliberately does not echo the supplied path.
     return {
       error:
@@ -91,18 +91,55 @@ async function canonicalPath(
   }
 }
 
-// Windows accepts `/` as well as `\`, so both must split: a `/` spelling must
-// not hide a junction from the walk. On POSIX a backslash is a filename byte.
-const pathSeparator = sep === '\\' ? /[\\/]/ : sep
+interface PathApi {
+  readonly sep: string
+  parse(path: string): { root: string }
+  normalize(path: string): string
+}
+
+const hostPath: PathApi = { sep, parse, normalize }
+
+const extendedUncPrefix = /^\\\\\?\\UNC\\$/i
+
+// Splits an absolute path into its root and the components to probe.
+//
+// - Windows accepts `/` as well as `\`, so both split: a `/` spelling must not
+//   hide a junction from the walk. On POSIX a backslash is a filename byte.
+// - Win32 collapses `..` lexically before the filesystem is consulted, so an
+//   ordinary Windows path is normalized first: `C:\base\absent\..\home` probes
+//   `C:\base`, not the missing `C:\base\absent`. POSIX `..` stays raw, because
+//   the kernel follows a symlink before applying it. A `\\?\` extended path is
+//   passed to the filesystem verbatim, so it is not normalized.
+// - An extended UNC root keeps its server and share (`\\?\UNC\server\share\`),
+//   so no probe goes above the share.
+export function splitMissingPath(
+  absolute: string,
+  api: PathApi = hostPath,
+): { root: string; segments: string[] } {
+  const windows = api.sep === '\\'
+  const extended = windows && absolute.startsWith('\\\\?\\')
+  const input = windows && !extended ? api.normalize(absolute) : absolute
+  let root = api.parse(input).root
+  let rest = input.slice(root.length)
+
+  if (extended && extendedUncPrefix.test(root)) {
+    const parts = rest.split(/[\\/]/).filter((part) => part !== '')
+    const serverAndShare = parts.slice(0, 2)
+    root +=
+      serverAndShare.join('\\') + (serverAndShare.length === 2 ? '\\' : '')
+    rest = parts.slice(2).join('\\')
+  }
+
+  const segments = rest
+    .split(windows ? /[\\/]/ : api.sep)
+    .filter((segment) => segment !== '' && segment !== '.')
+  return { root, segments }
+}
 
 async function canonicalizeMissingPath(
   absolute: string,
 ): Promise<{ path: string } | { code: string }> {
-  const { root } = parse(absolute)
-  const segments = absolute
-    .slice(root.length)
-    .split(pathSeparator)
-    .filter((segment) => segment !== '' && segment !== '.')
+  const { root, segments } = splitMissingPath(absolute)
 
   // A prefix resolves only if every shorter prefix does, so the deepest
   // existing prefix is found by binary search: O(log n) lookups however many
@@ -126,7 +163,7 @@ async function canonicalizeMissingPath(
   const suffix = segments.slice(deepest.length)
   // The kernel fails with ENOENT on a `..` that follows a missing component.
   if (suffix.includes('..')) return { code: 'ENOENT' }
-  return { path: join(deepest.path, ...suffix) }
+  return { path: join(deepest.path, suffix.join(sep)) }
 }
 
 function errnoCode(e: unknown): { code: string } {

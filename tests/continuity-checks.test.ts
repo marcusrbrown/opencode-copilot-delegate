@@ -9,13 +9,14 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, join, posix, resolve, win32 } from 'node:path'
 import {
   confirmOperatorHome,
   hasLocalCopilotSession,
   isCopilotSessionUuid,
   normalizeContinuityError,
   resolveOperatorHome,
+  splitMissingPath,
 } from '../src/runtime/continuity-checks'
 
 function makeTempDir(): string {
@@ -309,19 +310,50 @@ describe('continuity-checks', () => {
       }
     })
 
-    it('should return a distinct error without paths for an unexpected config_dir realpath failure', async () => {
+    it('should reject an unresolvable config_dir with the same error as a mismatch', async () => {
       const home = makeTempDir()
+      const other = makeTempDir()
       const loop = join(home, 'loop')
       symlinkSync(loop, loop)
       try {
-        const result = await confirmOperatorHome(loop, { COPILOT_HOME: home })
-        expect(result).toEqual({
-          error: 'Could not resolve config_dir (ELOOP)',
+        const unresolved = await confirmOperatorHome(loop, {
+          COPILOT_HOME: home,
         })
+        const mismatch = await confirmOperatorHome(other, {
+          COPILOT_HOME: home,
+        })
+        expect(unresolved).toEqual({
+          error: expect.stringContaining(
+            "config_dir is not the operator's Copilot home",
+          ),
+        })
+        expect(unresolved).toEqual(mismatch)
+        expect(JSON.stringify(unresolved)).not.toContain('ELOOP')
       } finally {
+        rmSync(other, { recursive: true, force: true })
         rmSync(home, { recursive: true, force: true })
       }
     })
+
+    it.skipIf(process.platform === 'win32')(
+      'should keep a literal backslash in an existing parent directory',
+      async () => {
+        const root = makeTempDir()
+        const parent = join(root, 'a\\b')
+        mkdirSync(parent)
+        try {
+          await expect(
+            confirmOperatorHome(undefined, {
+              COPILOT_HOME: join(parent, 'missing'),
+            }),
+          ).resolves.toEqual({
+            homeDir: join(realpathSync(parent), 'missing'),
+          })
+        } finally {
+          rmSync(root, { recursive: true, force: true })
+        }
+      },
+    )
 
     it('should return a distinct error without paths for an unexpected home realpath failure', async () => {
       const parent = makeTempDir()
@@ -337,6 +369,56 @@ describe('continuity-checks', () => {
       } finally {
         rmSync(parent, { recursive: true, force: true })
       }
+    })
+  })
+
+  describe('splitMissingPath', () => {
+    it('should collapse .. after a missing component on a Windows path', () => {
+      expect(splitMissingPath('C:\\base\\absent\\..\\home', win32)).toEqual({
+        root: 'C:\\',
+        segments: ['base', 'home'],
+      })
+    })
+
+    it('should split mixed separators on a Windows path', () => {
+      expect(splitMissingPath('C:\\base/link\\missing', win32)).toEqual({
+        root: 'C:\\',
+        segments: ['base', 'link', 'missing'],
+      })
+    })
+
+    it('should keep the server and share in an extended UNC root', () => {
+      expect(
+        splitMissingPath('\\\\?\\UNC\\server\\share\\home\\copilot', win32),
+      ).toEqual({
+        root: '\\\\?\\UNC\\server\\share\\',
+        segments: ['home', 'copilot'],
+      })
+    })
+
+    it('should leave nothing to probe above an incomplete extended UNC root', () => {
+      expect(splitMissingPath('\\\\?\\UNC\\server', win32)).toEqual({
+        root: '\\\\?\\UNC\\server',
+        segments: [],
+      })
+      expect(splitMissingPath('\\\\?\\UNC\\', win32)).toEqual({
+        root: '\\\\?\\UNC\\',
+        segments: [],
+      })
+    })
+
+    it('should pass an extended drive path to the filesystem verbatim', () => {
+      expect(splitMissingPath('\\\\?\\C:\\base\\..\\home', win32)).toEqual({
+        root: '\\\\?\\C:\\',
+        segments: ['base', '..', 'home'],
+      })
+    })
+
+    it('should keep .. and backslashes raw on a POSIX path', () => {
+      expect(splitMissingPath('/base/link/../a\\b/home', posix)).toEqual({
+        root: '/',
+        segments: ['base', 'link', '..', 'a\\b', 'home'],
+      })
     })
   })
 
