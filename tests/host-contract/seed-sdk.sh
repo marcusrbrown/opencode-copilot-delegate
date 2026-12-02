@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Seeds one V1 host config directory with the host's own SDK, so the host finds
+# it satisfied instead of spending minutes installing it itself (see
+# docs/solutions/workflow-issues/v1-host-contract-timeout-host-sdk-install-2026-12-01.md).
+#
+#   tests/host-contract/seed-sdk.sh <config-dir> <sdk-version> <timeout-seconds> <log-file>
+#
+# The install has its own deadline, because it runs before run-host.sh starts
+# its readiness timer. On timeout or failure this prints the config directory
+# and the install log to stderr and exits non-zero. On success it has checked
+# that the directory holds exactly <sdk-version> of @opencode-ai/plugin.
+#
+# npm reads its config from the environment (NPM_CONFIG_*), so the caller
+# controls the registry settings.
+set -euo pipefail
+
+dir="${1:?usage: seed-sdk.sh <config-dir> <sdk-version> <timeout-seconds> <log-file>}"
+version="${2:?usage: seed-sdk.sh <config-dir> <sdk-version> <timeout-seconds> <log-file>}"
+timeout_s="${3:?usage: seed-sdk.sh <config-dir> <sdk-version> <timeout-seconds> <log-file>}"
+log="${4:?usage: seed-sdk.sh <config-dir> <sdk-version> <timeout-seconds> <log-file>}"
+here="$(cd "$(dirname "$0")" && pwd)"
+
+fail() {
+  echo "seed-sdk: $*" >&2
+  if [ -s "$log" ]; then
+    echo "--- npm install log (last 40 lines): $log" >&2
+    tail -n 40 "$log" >&2 || true
+  fi
+  exit 1
+}
+
+mkdir -p "$dir"
+printf '{"dependencies":{"@opencode-ai/plugin":"%s"}}\n' "$version" > "$dir/package.json"
+
+(cd "$dir" && exec npm install --no-audit --no-fund --no-progress --ignore-scripts) > "$log" 2>&1 &
+npm_pid=$!
+
+deadline=$((SECONDS + timeout_s))
+while kill -0 "$npm_pid" 2>/dev/null; do
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    # TERM first; KILL only if npm ignores it.
+    for sig in TERM KILL; do
+      kill "-$sig" "$npm_pid" 2>/dev/null || break
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$npm_pid" 2>/dev/null || break 2
+        sleep 0.5
+      done
+    done
+    wait "$npm_pid" 2>/dev/null || true
+    fail "npm install in $dir did not finish within ${timeout_s}s"
+  fi
+  sleep 1
+done
+wait "$npm_pid" || fail "npm install in $dir failed"
+
+installed="$(node "$here/util.mjs" package-version "$dir/node_modules/@opencode-ai/plugin/package.json" 2>/dev/null)" || installed=""
+[ "$installed" = "$version" ] \
+  || fail "$dir holds @opencode-ai/plugin '${installed:-nothing}', expected '$version'"
