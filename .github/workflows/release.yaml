@@ -16,12 +16,15 @@ jobs:
     name: Release
     # A workflow_run of CI also fires for pull_request runs, including fork
     # PRs whose head branch is named `main`; release only after a successful
-    # CI run for a push to this repository.
+    # CI run for a push to this repository. The job runs only from main: the
+    # ref check and the release environment's branch policy both enforce it.
     if: >-
-      github.event_name != 'workflow_run' ||
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
       (github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_repository.full_name == github.repository)
+      github.event.workflow_run.head_repository.full_name == github.repository))
+    environment: release
     # Job-level, so only eligible runs enter the group: a skipped run (an
     # ineligible CI completion) can no longer replace a pending release.
     concurrency:
