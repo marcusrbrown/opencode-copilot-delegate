@@ -315,9 +315,9 @@ describe('plugin init lifecycle', () => {
 
     // Duplicate invocations get an empty hooks object — `tool` is absent
     // entirely, not just empty. The host has nothing to register.
-    expect(second).toEqual({})
+    expect<object>(second).toEqual({})
     expect(second.tool).toBeUndefined()
-    expect(third).toEqual({})
+    expect<object>(third).toEqual({})
     expect(third.tool).toBeUndefined()
 
     // The first hooks reference is NOT shared with the duplicates: the

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { asChildProcess } from './helpers/child'
 
 // Each `?instance=N` import is a separate module instance, standing in for
 // the fresh module evaluation OpenCode performs per config source or
@@ -49,7 +50,7 @@ describe('process core shared across module instances', () => {
       cwd: '/workspace-a',
       stdoutLineBuffer: '',
       events: [],
-      child,
+      child: asChildProcess(child),
       completionPromise: child.exited.then(() => undefined),
       abortController: new AbortController(),
     })

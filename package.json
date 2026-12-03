@@ -77,7 +77,7 @@
   "scripts": {
     "clean": "rimraf dist",
     "build": "bun run clean && bun scripts/build.ts && tsc --emitDeclarationOnly --noEmit false",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -p tsconfig.check.json",
     "test": "bun test",
     "test:unit": "bun test tests/*.test.ts",
     "test:tui": "bun test --preload @opentui/solid/preload src/tui/__tests__/*.test.ts src/tui/__tests__/*.test.tsx",

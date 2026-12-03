@@ -1084,7 +1084,7 @@ describe('concurrency cap', () => {
       const longBin = join(longBinDir, 'copilot')
       writeFileSync(longBin, `#!/usr/bin/env bash\nsleep 30\n`)
       chmodSync(longBin, 0o755)
-      const savedPath = process.env.PATH
+      const savedPath: string | undefined = process.env.PATH
       process.env.PATH = `${longBinDir}:${savedPath ?? ''}`
       const spawnResult = spawnCopilot(
         ['--output-format', 'json', '-s', '--allow-all-tools', '--no-ask-user'],

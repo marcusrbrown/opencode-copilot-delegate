@@ -215,7 +215,7 @@ function expectObject(value: unknown): ToolResultObject {
   return JSON.parse(value as string) as ToolResultObject
 }
 
-function requireTools(result: Awaited<ReturnType<typeof plugin>>) {
+function requireTools(result: Awaited<ReturnType<typeof serverV1>>) {
   expect(result.tool).toBeDefined()
   return result.tool as NonNullable<typeof result.tool>
 }
