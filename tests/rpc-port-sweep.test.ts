@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -280,6 +282,35 @@ describe('sweepStalePortFiles', () => {
     expect(existsSync(danglingDir)).toBe(true)
     expect(existsSync(outsideFile)).toBe(true)
     expect(result).toEqual({ scanned: 3, removed: 0, kept: 3 })
+  })
+
+  it('refuses a port file swapped for a symlink after the stat check', async () => {
+    const baseDir = makeBaseDir()
+    const filePath = seedPortFile(
+      baseDir,
+      String(DEAD_PID),
+      portFileBody(DEAD_PID),
+    )
+    // The symlink target is a stale-looking file the sweep would otherwise
+    // read and act on.
+    const outsideBase = makeBaseDir()
+    const target = seedPortFile(outsideBase, 'target', portFileBody(DEAD_PID))
+    const targetBefore = readFileSync(target, 'utf8')
+
+    const result = await sweepStalePortFiles({
+      baseDir,
+      currentDiscriminator: 'current',
+      now: () => OLD_NOW,
+      isPidAlive: isAlive,
+      beforeRead: (swapPath) => {
+        rmSync(swapPath)
+        symlinkSync(target, swapPath)
+      },
+    })
+
+    expect(lstatSync(filePath).isSymbolicLink()).toBe(true)
+    expect(readFileSync(target, 'utf8')).toBe(targetBefore)
+    expect(result).toEqual({ scanned: 1, removed: 0, kept: 1 })
   })
 
   it('does not throw when the base directory is missing', async () => {

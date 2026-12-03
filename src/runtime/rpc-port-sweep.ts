@@ -1,7 +1,8 @@
-import { lstat, readdir, readFile, rm, rmdir } from 'node:fs/promises'
+import { lstat, readdir, rm, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isErrnoException } from '../lib/errno'
 import { defaultIsPluginAlive } from './orphan-reaper'
+import { readPidFileNoFollow } from './pid-file'
 
 /**
  * Best-effort sweep of port files left behind by exited hosts.
@@ -33,6 +34,12 @@ export type PortFileSweepOptions = {
   maxEntries?: number
   /** PID liveness probe. Default: `process.kill(pid, 0)`. */
   isPidAlive?: (pid: number) => boolean
+  /**
+   * Test seam: runs after the type and age checks and before the port file is
+   * opened, so a test can swap the file for a symlink at the exact point a
+   * check-then-read race would exploit.
+   */
+  beforeRead?: (filePath: string) => void | Promise<void>
 }
 
 export type PortFileSweepResult = {
@@ -95,6 +102,7 @@ async function sweepEntry(
   nowMs: number,
   graceMs: number,
   isPidAlive: (pid: number) => boolean,
+  beforeRead: PortFileSweepOptions['beforeRead'],
 ): Promise<boolean> {
   const dirPath = join(baseDir, entry)
   const filePath = join(dirPath, PORT_FILE_NAME)
@@ -121,7 +129,10 @@ async function sweepEntry(
 
   if (nowMs - fileStat.mtimeMs < graceMs) return false
 
-  const decision = decidePid(await readFile(filePath, 'utf8'), entry)
+  await beforeRead?.(filePath)
+  // O_NOFOLLOW open: a symlink swapped in after the lstat above fails with
+  // ELOOP, which the per-entry catch in `sweepStalePortFiles` keeps.
+  const decision = decidePid(await readPidFileNoFollow(filePath), entry)
   if (decision.kind !== 'pid') return false
 
   if (isPidAlive(decision.pid)) return false
@@ -156,7 +167,14 @@ export async function sweepStalePortFiles(
       result.scanned += 1
       try {
         if (
-          await sweepEntry(options.baseDir, entry, now(), graceMs, isPidAlive)
+          await sweepEntry(
+            options.baseDir,
+            entry,
+            now(),
+            graceMs,
+            isPidAlive,
+            options.beforeRead,
+          )
         ) {
           result.removed += 1
         } else {
