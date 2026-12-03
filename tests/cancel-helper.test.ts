@@ -13,7 +13,7 @@ type CancelTaskById = (
 ) => { cancelled: boolean; error?: string }
 
 async function loadCancelTaskById(): Promise<CancelTaskById> {
-  const module = await import('../src/runtime/cancel-helper.ts')
+  const module = await import('../src/runtime/cancel-helper')
   const cancelTaskById = Reflect.get(module, 'cancelTaskById')
 
   expect(typeof cancelTaskById).toBe('function')

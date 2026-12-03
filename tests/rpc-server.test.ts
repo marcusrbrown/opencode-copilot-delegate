@@ -64,7 +64,7 @@ function makeUrl(port: number, path: string): string {
   return `http://127.0.0.1:${port}${path}`
 }
 
-function makeAuthHeaders(token: string): HeadersInit {
+function makeAuthHeaders(token: string): Record<string, string> {
   return {
     Authorization: `Bearer ${token}`,
   }

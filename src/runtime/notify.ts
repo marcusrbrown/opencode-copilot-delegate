@@ -25,6 +25,9 @@ import type { TaskOrigin, TaskState } from './task-registry'
  */
 export type InjectMode = 'silent' | 'final' | 'urgent'
 
+/** Severity levels accepted by the host's `app.log` (same union on V1 and V2). */
+export type AppLogLevel = 'debug' | 'error' | 'info' | 'warn'
+
 /** Minimal client interface for notification injection. */
 export type NotifyClient = {
   /**
@@ -55,7 +58,12 @@ export type NotifyClient = {
   }
   app: {
     log: (opts: {
-      body: { service: string; level: string; message: string; extra?: unknown }
+      body: {
+        service: string
+        level: AppLogLevel
+        message: string
+        extra?: Record<string, unknown>
+      }
     }) => Promise<unknown>
   }
 }

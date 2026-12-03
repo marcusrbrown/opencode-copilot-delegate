@@ -13,20 +13,8 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { TaskStatus } from '../src/runtime/envelope'
 import type { ParsedEvent } from '../src/runtime/jsonl-parser'
-
-type SpawnCopilotResult = {
-  taskId: string
-  pid: number
-  events: ParsedEvent[]
-  completionPromise: Promise<void>
-  abortController: AbortController
-  child: ChildProcess
-  status: TaskStatus
-  exitCode?: number
-  stdoutLineBuffer: string
-  errorText?: string
-  finalMessage?: string
-}
+import type { SpawnCopilotResult } from '../src/runtime/subprocess'
+import { asChildProcess } from './helpers/child'
 
 type SpawnCopilotFn = (
   args: string[],
@@ -540,7 +528,7 @@ describe('subprocess runtime', () => {
         cwd: process.cwd(),
         stdoutLineBuffer: '',
         events: [],
-        child,
+        child: asChildProcess(child),
         completionPromise: child.exited.then(() => undefined),
         abortController,
       })

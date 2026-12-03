@@ -5,6 +5,22 @@ import { type ParsedEvent, parseJsonlLine } from '../src/runtime/jsonl-parser'
 
 const fixturesDir = join(import.meta.dir, 'fixtures')
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Narrow a parsed `data` field to an object, failing the test otherwise. */
+function requireRecord(value: unknown): Record<string, unknown> {
+  if (!isRecord(value)) throw new Error('expected an object')
+  return value
+}
+
+/** Narrow a parsed `data` field to an array, failing the test otherwise. */
+function requireArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array')
+  return value
+}
+
 describe('parseJsonlLine', () => {
   describe('event type normalization', () => {
     it('should parse an assistant.message event as type "message"', () => {
@@ -101,7 +117,7 @@ describe('parseJsonlLine', () => {
       // Then it should be categorized as "usage"
       expect(result.type).toBe('usage')
       expect(result.data.exitCode).toBe(0)
-      expect(result.data.usage.totalApiDurationMs).toBe(11111)
+      expect(requireRecord(result.data.usage).totalApiDurationMs).toBe(11111)
     })
 
     it('should parse session.* events as type "unknown"', () => {
@@ -261,8 +277,9 @@ describe('parseJsonlLine', () => {
 
       // Then tool requests are extracted into data
       expect(result.type).toBe('message')
-      expect(result.data.toolRequests).toHaveLength(1)
-      expect(result.data.toolRequests[0].name).toBe('view')
+      const toolRequests = requireArray(result.data.toolRequests)
+      expect(toolRequests).toHaveLength(1)
+      expect(requireRecord(toolRequests[0]).name).toBe('view')
     })
   })
 
@@ -389,7 +406,11 @@ describe('parseJsonlLine', () => {
       // Then session.start names the session before any model call, and matches result
       expect(start?.raw.type).toBe('session.start')
       const startData = start?.raw.data as { sessionId?: string } | undefined
-      expect(startData?.sessionId).toBe(result?.data.sessionId)
+      const resultSessionId = result?.data.sessionId
+      if (typeof resultSessionId !== 'string') {
+        throw new Error('result event carries no sessionId')
+      }
+      expect(startData?.sessionId).toBe(resultSessionId)
     })
 
     it('reports cumulative premium requests on a resumed session', () => {

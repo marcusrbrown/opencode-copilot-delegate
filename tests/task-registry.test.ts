@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { cleanupAll, createTask } from '../src/runtime/task-registry'
 import { setStatus } from '../src/runtime/task-status'
+import { asChildProcess } from './helpers/child'
 
 const tempPaths: string[] = []
 const childHandles: Array<ReturnType<typeof Bun.spawn>> = []
@@ -66,7 +67,7 @@ describe('task registry origin discriminator (S2 Unit 1)', () => {
         cwd: process.cwd(),
         stdoutLineBuffer: '',
         events: [],
-        child,
+        child: asChildProcess(child),
         completionPromise: child.exited.then(() => undefined),
         abortController,
       },
@@ -97,7 +98,7 @@ describe('task registry origin discriminator (S2 Unit 1)', () => {
           cwd: process.cwd(),
           stdoutLineBuffer: '',
           events: [],
-          child,
+          child: asChildProcess(child),
           completionPromise: child.exited.then(() => undefined),
           abortController,
           origin,
@@ -128,7 +129,7 @@ describe('task registry origin discriminator (S2 Unit 1)', () => {
         cwd: process.cwd(),
         stdoutLineBuffer: '',
         events: [],
-        child,
+        child: asChildProcess(child),
         completionPromise: child.exited.then(() => undefined),
         abortController,
         origin: 'connect',
@@ -168,7 +169,7 @@ describe('task registry PID-file hooks', () => {
         cwd: process.cwd(),
         stdoutLineBuffer: '',
         events: [],
-        child,
+        child: asChildProcess(child),
         completionPromise: child.exited.then(() => undefined),
         abortController,
         pidFilePath,
@@ -206,7 +207,7 @@ describe('task registry PID-file hooks', () => {
         cwd: process.cwd(),
         stdoutLineBuffer: '',
         events: [],
-        child,
+        child: asChildProcess(child),
         completionPromise: child.exited.then(() => undefined),
         abortController,
         pidFilePath,
@@ -246,7 +247,7 @@ describe('task registry PID-file hooks', () => {
         cwd: process.cwd(),
         stdoutLineBuffer: '',
         events: [],
-        child,
+        child: asChildProcess(child),
         completionPromise: child.exited.then(() => undefined),
         abortController,
         pidFilePath,
@@ -294,7 +295,7 @@ describe('task registry PID-file hooks', () => {
           events: [],
           // Only pid is read by the guard before short-circuit, so a
           // stand-in object is sufficient for the fixture.
-          child: { pid: 0 } as unknown as ReturnType<typeof Bun.spawn>,
+          child: asChildProcess({ pid: 0 }),
           completionPromise: Promise.resolve(),
           abortController,
           pidFilePath,
@@ -335,7 +336,7 @@ describe('task registry PID-file hooks', () => {
           cwd: process.cwd(),
           stdoutLineBuffer: '',
           events: [],
-          child: { pid: ghostPid } as unknown as ReturnType<typeof Bun.spawn>,
+          child: asChildProcess({ pid: ghostPid }),
           completionPromise: Promise.resolve(),
           abortController,
           // Intentionally no pidFilePath
@@ -406,7 +407,7 @@ describe('task registry PID-file hooks', () => {
           cwd: process.cwd(),
           stdoutLineBuffer: '',
           events: [],
-          child,
+          child: asChildProcess(child),
           completionPromise: child.exited.then(() => undefined),
           abortController,
           pidFilePath,
@@ -474,7 +475,7 @@ describe('task registry PID-file hooks', () => {
           // Double-cast through unknown: this fixture intentionally only sets
           // pid because the silent-skip path under test exits before any other
           // child property is read.
-          child: { pid: ghostPid } as unknown as ReturnType<typeof Bun.spawn>,
+          child: asChildProcess({ pid: ghostPid }),
           completionPromise: Promise.resolve(),
           abortController,
           pidFilePath,
