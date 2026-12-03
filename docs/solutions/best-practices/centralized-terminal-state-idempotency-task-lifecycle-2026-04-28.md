@@ -40,9 +40,9 @@ setStatus(
 ): void
 ```
 
-In the shipped code, the helper is **terminal-idempotent**: if the current status and next status are both terminal (`complete | failed | cancelled`), it returns early; otherwise it writes the new status. If `options.pidFilePath` is present and the new status is terminal, it also fires the PID-file cleanup hook so terminal cleanup cannot be forgotten.
+The helper is a **forward-only guard**. It is a no-op once the current status is terminal (`complete | failed | cancelled`), whatever the next status is. While the current status is `cancelling`, it accepts only `cancelled`; any other write is ignored. Every other transition is written. If `options.pidFilePath` is present and the new status is terminal, it also fires the PID-file cleanup hook so terminal cleanup cannot be forgotten.
 
-**Helper implementation — `src/runtime/task-status.ts:18-30`**
+**Helper implementation — `setStatus` in `src/runtime/task-status.ts`**
 
 ```ts
 export function setStatus(
@@ -50,7 +50,14 @@ export function setStatus(
   newStatus: TaskStatus,
   options?: SetStatusOptions,
 ): void {
-  if (isTerminal(task.status) && isTerminal(newStatus)) {
+  if (isTerminal(task.status)) {
+    return
+  }
+
+  if (
+    task.status === CANCELLING_STATUS &&
+    !isCancellationFinalization(task.status, newStatus)
+  ) {
     return
   }
 
@@ -64,7 +71,7 @@ export function setStatus(
 
 That gives you one place to enforce "first terminal write wins" across competing async handlers. It also couples terminal-state transition to PID-file cleanup, which is the right kind of coupling here: cleanup is part of finishing the task.
 
-**Close path after the refactor — `src/runtime/subprocess.ts:59-70`**
+**Close path after the refactor — `finalizeTask` in `src/runtime/subprocess.ts`**
 
 ```ts
 function finalizeTask(
@@ -77,12 +84,17 @@ function finalizeTask(
   task.endedAt = Date.now()
   task.exitCode = exitCode ?? undefined
 
-  setStatus(task, exitCode === 0 ? 'complete' : 'failed', { pidFilePath })
+  const producedNothing =
+    task.status === 'running' && exitCode === 0 && task.events.length === 0
+
+  setStatus(task, exitCode === 0 && !producedNothing ? 'complete' : 'failed', {
+    pidFilePath,
+  })
 ```
 
 A useful nuance from the shipped code: the **`endedAt` invariant still lives on the close path**, not inside `setStatus`. So the centralization here is about terminal-status idempotency and cleanup; timestamping is still partially caller-owned. If you add more terminal paths later and they also need `endedAt`, either move that into the helper or make the caller stamp it explicitly.
 
-**Abort path after the refactor — `src/runtime/subprocess.ts:146-154`**
+**Abort path after the refactor — the `abort` listener in `spawnCopilot`, `src/runtime/subprocess.ts`**
 
 ```ts
 task.abortController.signal.addEventListener(
@@ -92,11 +104,13 @@ task.abortController.signal.addEventListener(
       return
     }
 
-    setStatus(task, 'cancelled', { pidFilePath: opts.pidFilePath })
+    setStatus(task, 'cancelling', { pidFilePath: opts.pidFilePath })
     killProcessTree(task.pid).catch(() => {
 ```
 
-**Spawn-error path after the refactor — `src/runtime/subprocess.ts:161-166`**
+The abort listener writes `cancelling`, which is not terminal, so it does not run PID cleanup. The `close` handler then writes `cancelled` through `setStatus`, the one write accepted while `cancelling`, and that write removes the PID entry.
+
+**Spawn-error path after the refactor — the `error` handler in `spawnCopilot`, `src/runtime/subprocess.ts`**
 
 ```ts
 task.completionPromise = new Promise<void>((resolve) => {
@@ -107,9 +121,9 @@ task.completionPromise = new Promise<void>((resolve) => {
   })
 ```
 
-The tests pin the behavior that matters: once a task is already terminal, later terminal writes do nothing.
+The tests pin the behavior that matters: once a task is already terminal, later writes do nothing.
 
-**No-op on cancelled → complete — `tests/task-status.test.ts:43-57`**
+**No-op on cancelled → complete — test `preserves cancelled when setStatus is called with complete` in `tests/task-status.test.ts`**
 
 ```ts
 it('preserves cancelled when setStatus is called with complete', async () => {
@@ -129,7 +143,7 @@ it('preserves cancelled when setStatus is called with complete', async () => {
   expect(task.status).toBe('cancelled')
 ```
 
-**No-op on failed → cancelled — `tests/task-status.test.ts:64-68`**
+**No-op on failed → cancelled — test `preserves failed when setStatus is called with cancelled` in `tests/task-status.test.ts`**
 
 ```ts
 it('preserves failed when setStatus is called with cancelled', () => {
@@ -154,14 +168,14 @@ Inline lifecycle guards rot because they are a memory exercise, not a structural
 
 - When the state model has many legal transitions with different rules per edge; use an explicit FSM or transition table instead of a single coarse helper.
 - When cleanup is intentionally repeatable and harmless, and duplicate execution is acceptable.
-- When you need stronger semantics than the shipped helper currently provides; this helper prevents terminal-over-terminal clobbering, but it is not a full "no transitions away from terminal" state machine.
+- When you need stronger semantics than the shipped helper currently provides; this helper is a forward-only guard, not a transition table: it ignores every write once the status is terminal and, while `cancelling`, accepts only `cancelled`. All other edges are unconstrained.
 
 ## Examples
 
 **Before: the invariant was split across callsites.**
 Only the close path carried a guard, and the other terminal paths still mutated `task.status` directly.
 
-**Pre-PR close path — `src/runtime/subprocess.ts:53-60` (parent of `e2ea508`)**
+**Pre-PR close path — `finalizeTask` (parent of `e2ea508`)**
 
 ```ts
 ): void {
@@ -174,7 +188,7 @@ Only the close path carried a guard, and the other terminal paths still mutated 
   }
 ```
 
-**Pre-PR abort path — `src/runtime/subprocess.ts:136-145` (parent of `e2ea508`)**
+**Pre-PR abort path — the `abort` listener (parent of `e2ea508`)**
 
 ```ts
 task.abortController.signal.addEventListener(
@@ -188,7 +202,7 @@ task.abortController.signal.addEventListener(
     killProcessTree(task.pid).catch(() => {
 ```
 
-**Pre-PR spawn-error path — `src/runtime/subprocess.ts:151-154` (parent of `e2ea508`)**
+**Pre-PR spawn-error path — the `error` handler (parent of `e2ea508`)**
 
 ```ts
 task.completionPromise = new Promise<void>((resolve) => {
@@ -201,28 +215,30 @@ That layout is brittle: one callsite remembered the guard, two did not, and a fo
 
 **After: every terminal path delegates to the same helper.**
 
-**Close path — `src/runtime/subprocess.ts:65-70`**
+**Close path — `finalizeTask` in `src/runtime/subprocess.ts`**
 
 ```ts
 flushBufferedStdout(task)
 task.endedAt = Date.now()
 task.exitCode = exitCode ?? undefined
 
-setStatus(task, exitCode === 0 ? 'complete' : 'failed', { pidFilePath })
+setStatus(task, exitCode === 0 && !producedNothing ? 'complete' : 'failed', {
+  pidFilePath,
+})
 ```
 
-**Abort path — `src/runtime/subprocess.ts:149-154`**
+**Abort path — the `abort` listener in `src/runtime/subprocess.ts`**
 
 ```ts
     if (task.status !== 'running') {
       return
     }
 
-    setStatus(task, 'cancelled', { pidFilePath: opts.pidFilePath })
+    setStatus(task, 'cancelling', { pidFilePath: opts.pidFilePath })
     killProcessTree(task.pid).catch(() => {
 ```
 
-**Spawn-error path — `src/runtime/subprocess.ts:162-164`**
+**Spawn-error path — the `error` handler in `src/runtime/subprocess.ts`**
 
 ```ts
   child.once('error', (error) => {

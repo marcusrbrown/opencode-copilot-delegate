@@ -37,7 +37,7 @@ Use one orphan-tracking file per plugin host PID, not one shared file for the wh
 The filename must be the host process PID because the reaper needs to ask a concrete OS question: "is the spawner that owns this file still alive?"
 A logical session ID cannot answer that without an extra registry, while `process.pid` is directly probeable with `process.kill(pid, 0)`.
 
-Excerpt (`src/runtime/pid-file.ts:33-42`):
+Excerpt (`resolveInstancePidFilePath` in `src/runtime/pid-file.ts`):
 
 ```ts
 export function resolveInstancePidFilePath(): string {
@@ -65,57 +65,37 @@ Store child identity in each line as:
 `pid` alone is not enough.
 A dead child PID can be reused by the kernel before the next startup.
 `comm` helps ensure the process still has the same executable identity, and `lstart` defeats PID reuse by pinning the process start time.
+Both values come from one `getPidIdentity(pid)` probe: the task registry records it after spawn, and the reaper repeats it before any kill.
 
-Excerpt (`src/runtime/orphan-reaper.ts:73-77,109-115`):
+Excerpt (`processEntry` in `src/runtime/orphan-reaper.ts`):
 
 ```ts
-interface PidEntry {
-  pid: number
-  comm: string
-  lstart: string
-}
+const live = await getPidIdentity(entry.pid, psTimeoutMs)
 
-// ...
-
-const [liveComm, liveLstart] = await Promise.all([
-  getPidComm(entry.pid),
-  getPidStartTime(entry.pid),
-])
-
-if (liveComm !== entry.comm || liveLstart !== entry.lstart) {
+if (
+  live === null ||
+  live.comm !== entry.comm ||
+  live.lstart !== entry.lstart
+) {
   return { reaped: false, skipped: true }
 }
 ```
 
-To obtain those identity fields at reap time, query `ps` directly.
-The implementation asks for exactly the two fields it needs and treats timeout, spawn failure, or non-zero exit as "cannot verify," which safely downgrades to skip.
+Identity is one `ps -p <pid> -o comm=,lstart=` call, and the comparison is strict string equality on both fields.
+`getPidIdentity` returns `{ comm, lstart }` or `null`.
+`null` means timeout, spawn failure, non-zero exit, empty output, or output `parsePsIdentity` cannot split into a `comm` token and an `lstart` string.
+The reaper treats `null` as "cannot verify" and skips the entry.
 
-Excerpt (`src/runtime/orphan-reaper.ts:29-63`):
+Excerpt (`getPidIdentity` in `src/runtime/orphan-reaper.ts`):
 
 ```ts
-function psField(pid: number, field: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    const child = spawn('ps', ['-p', String(pid), '-o', `${field}=`])
-    let stdout = ''
-    let timedOut = false
-
-    const timeout = setTimeout(() => {
-      timedOut = true
-      child.kill('SIGTERM')
-    }, 1000)
-
-    // ...
-
-    child.on('close', (code) => {
-      clearTimeout(timeout)
-      if (timedOut || code !== 0) {
-        resolve(null)
-      } else {
-        const trimmed = stdout.trim()
-        resolve(trimmed || null)
-      }
-    })
-  })
+export async function getPidIdentity(
+  pid: number,
+  timeoutMs: number = DEFAULT_PS_TIMEOUT_MS,
+): Promise<{ comm: string; lstart: string } | null> {
+  const raw = await runPs(['-p', String(pid), '-o', 'comm=,lstart='], timeoutMs)
+  if (raw === null) return null
+  return parsePsIdentity(raw)
 }
 ```
 
@@ -123,7 +103,7 @@ Before opening a peer file, first ask whether the spawner named by the filename 
 That is the spawner-liveness gate.
 If the owning plugin process is still alive, skip the file entirely because that live instance still owns its children and its cleanup state.
 
-Excerpt (`src/runtime/orphan-reaper.ts:20-27`):
+Excerpt (`defaultIsPluginAlive` in `src/runtime/orphan-reaper.ts`):
 
 ```ts
 export function defaultIsPluginAlive(pid: number): boolean {
@@ -156,7 +136,7 @@ The per-file reap flow is:
 7. kill only when both identity fields still match
 8. truncate the current instance's own file, or delete a dead peer's file
 
-Excerpt (`src/runtime/orphan-reaper.ts:196-216`):
+Excerpt (`reapOneFile` in `src/runtime/orphan-reaper.ts`):
 
 ```ts
 if (!isCurrent && isPluginAlive(filePid)) {
@@ -171,8 +151,9 @@ if (entries === null) {
 const { reaped, skipped } = await processEntries(
   entries,
   killProcessTree,
-  getPidComm,
-  getPidStartTime,
+  getPidIdentity,
+  signal,
+  psTimeoutMs,
 )
 const deleted = await cleanupAfterReap(
   filePath,
@@ -181,7 +162,7 @@ const deleted = await cleanupAfterReap(
 )
 ```
 
-Excerpt (`src/runtime/orphan-reaper.ts:248-279`):
+Excerpt (`doReap` in `src/runtime/orphan-reaper.ts`):
 
 ```ts
 for (const file of files) {
@@ -190,21 +171,22 @@ for (const file of files) {
   const filePath = join(pidFileDir, file)
   const stem = basename(file, extname(file))
   if (!/^[1-9]\d*$/.test(stem)) {
-    console.warn(`[orphan-reaper] Skipping non-numeric PID file: ${file}`)
+    console.warn(`[copilot-delegate] Skipping non-numeric PID file: ${file}`)
     continue
   }
   const filePid = Number(stem)
 
-  const outcome = await reapOneFile(
+  const outcome = await reapOneFile({
     filePath,
     filePid,
-    filePid === process.pid,
+    isCurrent: filePid === process.pid,
     currentInstancePath,
     isPluginAlive,
     killProcessTree,
-    getPidComm,
-    getPidStartTime,
-  )
+    getPidIdentity,
+    signal,
+    psTimeoutMs,
+  })
 
   reaped += outcome.reaped
   skipped += outcome.skipped
@@ -216,19 +198,20 @@ for (const file of files) {
 Run the reap at startup, before exposing tools, and never let reap failure block plugin initialization.
 If the state directory is read-only, missing, or otherwise broken, the plugin should still come up and continue functioning.
 
-Excerpt (`src/index.ts:31-48`):
+Excerpt (`initializeProcess` in `src/core/process.ts`):
 
 ```ts
-const currentInstancePath = resolveInstancePidFilePath()
-const pidFileDir = dirname(currentInstancePath)
+const pidFilePath = resolveInstancePidFilePath()
+const pidFileDir = dirname(pidFilePath)
 try {
+  await assertPluginStateDirNotSymlink(pidFilePath)
   await mkdir(pidFileDir, { recursive: true, mode: 0o700 })
+  await assertOrphansDirNotSymlink(pidFilePath)
   await reapOrphans({
     pidFileDir,
-    currentInstancePath,
+    currentInstancePath: pidFilePath,
     killProcessTree,
-    getPidComm,
-    getPidStartTime,
+    getPidIdentity,
   })
 } catch {
   // mkdir or reap failure must not block plugin init.
@@ -242,7 +225,7 @@ A useful mental model is:
 - `comm + lstart` answer "does this child PID still refer to the same process?"
 - only after all three checks pass do you kill anything
 
-The tests exercise the mixed-instance behavior directly: current file is processed, a dead foreign spawner file is processed and deleted, and a live foreign spawner file is skipped untouched (`tests/orphan-reaper.test.ts:78-133`).
+The tests exercise the mixed-instance behavior directly: current file is processed, a dead foreign spawner file is processed and deleted, and a live foreign spawner file is skipped untouched (the mixed-instance cases in `tests/orphan-reaper.test.ts`).
 That is the core safety property of the pattern.
 
 ## Why This Matters
@@ -310,7 +293,10 @@ const pidFile = join(
   `${process.pid}.pids`,
 )
 
-await appendPidEntry(pidFile, child.pid, childComm, childStartTime)
+const identity = await getPidIdentity(child.pid)
+if (identity) {
+  await appendPidEntry(pidFile, child.pid, identity.comm, identity.lstart)
+}
 ```
 
 At startup, only reap files whose owning parent is gone:
@@ -371,12 +357,13 @@ for (const entry of entries) {
     continue
   }
 
-  const [liveComm, liveLstart] = await Promise.all([
-    getPidComm(entry.pid),
-    getPidStartTime(entry.pid),
-  ])
+  const live = await getPidIdentity(entry.pid)
 
-  if (liveComm !== entry.comm || liveLstart !== entry.lstart) {
+  if (
+    live === null ||
+    live.comm !== entry.comm ||
+    live.lstart !== entry.lstart
+  ) {
     continue
   }
 
@@ -394,12 +381,12 @@ This closes the PID-reuse hole:
 
 The shipped implementation follows that exact shape:
 
-- per-instance file path keyed by `process.pid` (`src/runtime/pid-file.ts:33-42`)
-- peer-file owner liveness gate via `defaultIsPluginAlive` (`src/runtime/orphan-reaper.ts:20-27`)
-- `ps -p <pid> -o comm=` and `ps -p <pid> -o lstart=` for identity checks (`src/runtime/orphan-reaper.ts:29-63`)
-- strict `comm` and `lstart` equality before `killProcessTree` (`src/runtime/orphan-reaper.ts:109-120`)
-- startup-time directory scan and per-file reap (`src/runtime/orphan-reaper.ts:248-279`)
-- startup reap wrapped so plugin init never fails closed (`src/index.ts:31-48`)
+- per-instance file path keyed by `process.pid` (`resolveInstancePidFilePath` in `src/runtime/pid-file.ts`)
+- peer-file owner liveness gate via `defaultIsPluginAlive` (`src/runtime/orphan-reaper.ts`)
+- one `ps -p <pid> -o comm=,lstart=` call for identity, through `getPidIdentity` (`src/runtime/orphan-reaper.ts`)
+- strict `comm` and `lstart` equality before `killProcessTree` (`processEntry` in `src/runtime/orphan-reaper.ts`)
+- startup-time directory scan and per-file reap (`doReap` in `src/runtime/orphan-reaper.ts`)
+- startup reap wrapped so plugin init never fails closed (`initializeProcess` in `src/core/process.ts`)
 
 ## Related
 

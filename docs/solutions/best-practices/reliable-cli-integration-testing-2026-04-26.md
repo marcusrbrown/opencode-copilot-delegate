@@ -25,7 +25,7 @@ tags:
 
 ## Context
 
-The first integration suite for this plugin was SDK-based: a `helpers/server.ts` module spawned `opencode serve --port 0`, parsed the ephemeral port from stdout, polled `/global/health`, then helpers wrapped `createOpencodeClient` and `session.prompt`/`session.promptAsync`. To prevent user-config bleed-through from plugins like Magic Context or OMO, the harness grew heavy isolation: `HOME` redirect, all `XDG_*` dirs, `OPENCODE_TEST_HOME`, `OPENCODE_TEST_MANAGED_CONFIG_DIR`, `OPENCODE_DISABLE_DEFAULT_PLUGINS`, `OPENCODE_CONFIG_CONTENT`, native opencode binary resolver. After all that, tests against the free `opencode/big-pickle` model returned `assistant[]` arrays with no tool parts and no errors, and several hours were lost theorizing about upstream tool-calling regressions, plugin-loading hangs, and isolation bugs. The actual cause was a `429 Rate limit exceeded` from `https://opencode.ai/zen/v1/messages` — invisible because opencode silently retries on `isRetryable: true` until the test framework times out. The correct primitive turned out to be much simpler: invoke `opencode run` as a subprocess with a paid model, use the minimum isolation that actually matters, and stay out of the SDK harness business entirely.
+The first integration suite for this plugin was SDK-based: a `helpers/server.ts` module spawned `opencode serve --port 0`, parsed the ephemeral port from stdout, polled `/global/health`, then helpers wrapped `createOpencodeClient` and `session.prompt`/`session.promptAsync`. To prevent user-config bleed-through from plugins like Magic Context or OMO, the harness grew heavy isolation: `HOME` redirect, all `XDG_*` dirs, `OPENCODE_TEST_HOME`, `OPENCODE_TEST_MANAGED_CONFIG_DIR`, `OPENCODE_DISABLE_DEFAULT_PLUGINS`, `OPENCODE_CONFIG_CONTENT`, native opencode binary resolver. After all that, tests against the free `opencode/big-pickle` model returned `assistant[]` arrays with no tool parts and no errors, and several hours were lost theorizing about upstream tool-calling regressions, plugin-loading hangs, and isolation bugs. The actual cause was a `429 Rate limit exceeded` from `https://opencode.ai/zen/v1/messages` — invisible because opencode silently retries on `isRetryable: true` until the test framework times out. The correct primitive turned out to be much simpler: invoke `opencode run` as a subprocess with a paid model, isolate the config dir and the home and XDG roots, and stay out of the SDK harness business entirely.
 
 ## Guidance
 
@@ -33,7 +33,7 @@ For integration tests of an OpenCode plugin:
 
 - **Drive `opencode run` directly via `node:child_process.spawnSync`** instead of `opencode serve` + the SDK. No port management, no health polling, no SDK version coupling.
 - **Default to a paid model** (`opencode/minimax-m2.5`) for reliability. Free models on `opencode.ai/zen` (e.g., `opencode/big-pickle`) have per-account rate limits that get burned through quickly during failing test loops, surfacing as opaque test timeouts. Allow override via `OPENCODE_TEST_MODEL` env var so individual developers can use free models when their per-account quota is fresh.
-- **Minimum isolation**: `OPENCODE_CONFIG_DIR=<empty temp dir>` skips the user's `~/.config/opencode/opencode.json` (which is what was loading Magic Context / OMO). `OPENCODE_CONFIG_CONTENT` registers `dist/index.js` as a plugin via a `file://` URL. Avoid HOME / XDG redirection unless you have evidence of needing more — the heavy harness was solving the wrong problem. *(Update 2026-11-21: for manual live checks against a real host, full HOME/XDG isolation under `env -i` from a scratch project outside the checkout is warranted; see `../workflow-issues/isolate-opencode-live-check-rig-outside-checkout-2026-11-21.md`.)*
+- **Isolation**: isolate `OPENCODE_CONFIG_DIR` together with `HOME` and the `XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`XDG_STATE_HOME`/`XDG_CACHE_HOME` roots, each pointed at a per-run temp dir. The plugin writes state under `XDG_STATE_HOME` (the orphan PID files) and cache under `XDG_CACHE_HOME` (the RPC port files), and Bun's `os.homedir()` ignores an in-process `HOME` change, so an unset or inherited XDG root resolves to the real user dirs. `OPENCODE_CONFIG_DIR=<empty temp dir>` skips the user's `~/.config/opencode/opencode.json` (which is what was loading Magic Context / OMO). `OPENCODE_CONFIG_CONTENT` registers `dist/index.js` as a plugin via a `file://` URL. OpenCode keeps `auth.json` under `XDG_DATA_HOME`, so an isolated data dir holds no stored credentials; pass them through the subprocess env. `buildOpencodeEnv` in `tests/helpers/opencode-env.ts` builds this env, and `tests/opencode-env.test.ts` asserts that no real-home path survives in it. For manual live checks against a real host, also run under `env -i` from a scratch project outside the checkout; see `../workflow-issues/isolate-opencode-live-check-rig-outside-checkout-2026-11-21.md`.
 - **ENOBUFS guardrail**: do not leave `--print-logs` on inside test commands. `spawnSync`'s default 1 MB stdout/stderr buffer overflows fast under DEBUG logging and the OS kills the process with `ENOBUFS` / `SIGTERM`. If you need logs temporarily for debugging, bump `maxBuffer` to ~50 MB. See the sibling learning [Diagnosing OpenCode failures with debug logs](../developer-experience/opencode-debug-diagnostics-2026-04-26.md) for the recipe.
 - **Auth forwarding**: pass `COPILOT_PAT` (or `GH_TOKEN`) via the `env` option on `spawnSync` rather than mutating `process.env`. Mutating the parent process leaks state across tests.
 - **Assertion shape**: regex on `result.stdout` works for the simple case but is vulnerable to LLM-text false positives. Future improvement: parse `opencode run --format json` event stream for actual tool-invocation parts. Tracked separately.
@@ -55,6 +55,7 @@ The SDK rabbit hole burned roughly six hours and many tokens chasing isolation, 
 
 ```ts
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
+import { join } from 'node:path'
 import { dirSync } from 'tmp'
 
 interface RunArgs {
@@ -67,9 +68,15 @@ interface RunArgs {
 export function runOpencode(args: RunArgs): SpawnSyncReturns<string> {
   const model =
     args.model ?? process.env.OPENCODE_TEST_MODEL ?? 'opencode/minimax-m2.5'
-  const configDir = dirSync({ unsafeCleanup: true }).name
+  const root = dirSync({ unsafeCleanup: true }).name
+  const configDir = join(root, 'config')
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    HOME: join(root, 'home'),
+    XDG_CONFIG_HOME: join(root, 'xdg', 'config'),
+    XDG_DATA_HOME: join(root, 'xdg', 'data'),
+    XDG_STATE_HOME: join(root, 'xdg', 'state'),
+    XDG_CACHE_HOME: join(root, 'xdg', 'cache'),
     OPENCODE_CONFIG_DIR: configDir,
     OPENCODE_CONFIG_CONTENT: JSON.stringify({ plugin: [args.pluginUrl] }),
   }
