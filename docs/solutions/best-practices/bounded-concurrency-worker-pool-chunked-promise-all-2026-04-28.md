@@ -34,7 +34,7 @@ Make the cap explicit, keep it small, and treat it as a deliberate latency-vs-si
 
 `5` is a reasonable choice for orphan-reap workloads because it cuts a 10-entry file from roughly 10 sequential waves to 2 waves, while keeping the implementation tiny. The cost is explicit head-of-line blocking: chunk `N+1` cannot start until the slowest task in chunk `N` finishes.
 
-One nuance worth preserving from the v0.1.1 implementation: the cap was on **entries**, not individual `ps` children. Each entry fanned out into `getPidComm` and `getPidStartTime` concurrently, so a 5-entry chunk could mean up to **10 concurrent `ps` subprocesses**. The next-release work consolidates those two calls into a single `getPidIdentity(pid)` invocation that returns `{ comm, lstart }` from one `ps -p <pid> -o comm=,lstart=` call, halving the fork/exec cost and making the concurrency-cap math match reality (5 workers ⇒ at most 5 concurrent `ps` subprocesses).
+One nuance worth preserving from the v0.1.1 implementation: the cap was on **entries**, not individual `ps` children. Each entry fanned out into two separate `ps` lookups (one for `comm`, one for `lstart`) concurrently, so a 5-entry chunk could mean up to **10 concurrent `ps` subprocesses**. The current `getPidIdentity(pid, timeoutMs?)` in `src/runtime/orphan-reaper.ts` consolidates those into one `ps -p <pid> -o comm=,lstart=` call, parsed by `parsePsIdentity` into `{ comm, lstart }` (or `null` on any failure), halving the fork/exec cost and making the concurrency-cap math match reality (5 workers ⇒ at most 5 concurrent `ps` subprocesses).
 
 Timeout bound (still applies in the streaming pool):
 
@@ -51,7 +51,7 @@ function runPs(args: string[]): Promise<string | null> {
     }, 1000)
 ```
 
-The v0.1.1 chunked loop (since replaced):
+The chunked loop shape from v0.1.1 (since replaced by the streaming pool; the identity probe is shown as the current `getPidIdentity`):
 
 ```ts
 for (let i = 0; i < entries.length; i += 5) {
@@ -64,12 +64,13 @@ for (let i = 0; i < entries.length; i += 5) {
         return { reaped: false, skipped: true }
       }
 
-      const [liveComm, liveLstart] = await Promise.all([
-        getPidComm(entry.pid),
-        getPidStartTime(entry.pid),
-      ])
+      const live = await getPidIdentity(entry.pid)
 
-      if (liveComm !== entry.comm || liveLstart !== entry.lstart) {
+      if (
+        live === null ||
+        live.comm !== entry.comm ||
+        live.lstart !== entry.lstart
+      ) {
         return { reaped: false, skipped: true }
       }
 ```
@@ -119,12 +120,13 @@ for (const entry of entries) {
     continue
   }
 
-  const [liveComm, liveLstart] = await Promise.all([
-    getPidComm(entry.pid),
-    getPidStartTime(entry.pid),
-  ])
+  const live = await getPidIdentity(entry.pid)
 
-  if (liveComm !== entry.comm || liveLstart !== entry.lstart) {
+  if (
+    live === null ||
+    live.comm !== entry.comm ||
+    live.lstart !== entry.lstart
+  ) {
     skipped++
     continue
   }
@@ -145,7 +147,7 @@ Use this when the batch is tiny or clarity matters more than total wall time.
 This was the v0.1.1 approach. It processes 10 entries in two waves of 5, so with bounded 1-second probes the batch is roughly `2 * timeout` in the "one slow entry per wave" shape.
 
 ```ts
-// src/runtime/orphan-reaper.ts:99-125
+// v0.1.1 src/runtime/orphan-reaper.ts (since replaced); identity probe shown as the current getPidIdentity
 for (let i = 0; i < entries.length; i += 5) {
   const chunk = entries.slice(i, i + 5)
   const results = await Promise.all(
@@ -156,12 +158,13 @@ for (let i = 0; i < entries.length; i += 5) {
         return { reaped: false, skipped: true }
       }
 
-      const [liveComm, liveLstart] = await Promise.all([
-        getPidComm(entry.pid),
-        getPidStartTime(entry.pid),
-      ])
+      const live = await getPidIdentity(entry.pid)
 
-      if (liveComm !== entry.comm || liveLstart !== entry.lstart) {
+      if (
+        live === null ||
+        live.comm !== entry.comm ||
+        live.lstart !== entry.lstart
+      ) {
         return { reaped: false, skipped: true }
       }
 
