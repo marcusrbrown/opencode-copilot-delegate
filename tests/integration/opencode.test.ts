@@ -9,11 +9,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import {
-  buildOpencodeEnv,
-  isolatedHomeDirs,
-  seedOpencodeAuth,
-} from '../helpers/opencode-env'
+import { buildOpencodeEnv, isolatedHomeDirs } from '../helpers/opencode-env'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..')
 const PLUGIN_DIST = join(REPO_ROOT, 'dist', 'index.js')
@@ -67,14 +63,14 @@ interface RunOptions {
  *     plugins (Magic Context, OMO, etc.) out of test sessions; without it, throwaway
  *     test sessions would load every globally-configured plugin and burn cycles
  *     producing artifacts no one wants.
- *   - `HOME`, the `XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`XDG_STATE_HOME`/`XDG_CACHE_HOME` roots
- *     and `COPILOT_HOME` point at per-run temp dirs (see `buildOpencodeEnv`). The plugin
- *     writes its PID files under `XDG_STATE_HOME` and its port files under
- *     `XDG_CACHE_HOME`, so without this a test run writes into the developer's real state
- *     and cache dirs. `COPILOT_CONFIG_DIR` and `OPENCODE_DB` are dropped from the child env.
- *   - OpenCode's saved login (`<XDG_DATA_HOME>/opencode/auth.json`) is copied into the
- *     isolated data dir with mode 0600 (`seedOpencodeAuth`), so a local run keeps working.
- *     Nothing is written to the real location, and the fixture cleanup removes the copy.
+ *   - `HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` and `COPILOT_HOME` point
+ *     at per-run temp dirs (see `buildOpencodeEnv`). The plugin writes its PID files under
+ *     `XDG_STATE_HOME` and its port files under `XDG_CACHE_HOME`, so without this a test
+ *     run writes into the developer's real state and cache dirs. `COPILOT_CONFIG_DIR` is
+ *     dropped from the child env.
+ *   - OpenCode's data dir is the real one: `XDG_DATA_HOME` is pinned to the base env's value
+ *     (or `<HOME>/.local/share`), so the host keeps its saved login (V1 `auth.json` or the
+ *     V2 database). Runs write their OpenCode sessions there. `OPENCODE_DB` passes through.
  *   - `OPENCODE_CONFIG_CONTENT` declares this repo's built `dist/index.js` as a
  *     `file://` plugin so the three tools under test are registered in the test session.
  *   - `OPENCODE_DISABLE_*` flags cut out first-boot work paths irrelevant to these tests
@@ -140,8 +136,6 @@ function makeFixture(): Fixture {
   for (const dir of Object.values(isolatedHomeDirs(isolationRoot))) {
     mkdirSync(dir, { recursive: true })
   }
-  // The copy lives under rootDir, so the afterEach cleanup removes it.
-  seedOpencodeAuth({ base: process.env, isolationRoot })
   // A trivial package.json keeps `opencode run` from probing the parent dir tree
   // for project context, which would otherwise re-discover this repo's own files.
   writeFileSync(

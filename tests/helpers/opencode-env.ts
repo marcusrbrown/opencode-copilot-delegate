@@ -4,21 +4,18 @@
  * without an opencode binary.
  */
 
-import { chmodSync, copyFileSync, mkdirSync, statSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { join } from 'node:path'
 
 /**
- * Every root the plugin, OpenCode or the Copilot CLI resolves user-level paths
- * from. The plugin writes PID files under `XDG_STATE_HOME` and port files
- * under `XDG_CACHE_HOME`; OpenCode keeps auth and sessions under
- * `XDG_DATA_HOME`. `COPILOT_HOME` wins over the legacy `COPILOT_CONFIG_DIR`
- * and `~/.copilot` in `resolveOperatorHome`, and the plugin forwards it to the
- * Copilot child, so isolating it keeps the Copilot session store in the fixture.
+ * Roots redirected into the per-run fixture. The plugin writes PID files under
+ * `XDG_STATE_HOME` and port files under `XDG_CACHE_HOME`. `COPILOT_HOME` wins
+ * over the legacy `COPILOT_CONFIG_DIR` and `~/.copilot` in `resolveOperatorHome`,
+ * and the plugin forwards it to the Copilot child. OpenCode's data dir
+ * (`XDG_DATA_HOME`) is not isolated; see `realDataHome`.
  */
 export const ISOLATED_HOME_KEYS = [
   'HOME',
   'XDG_CONFIG_HOME',
-  'XDG_DATA_HOME',
   'XDG_STATE_HOME',
   'XDG_CACHE_HOME',
   'COPILOT_HOME',
@@ -38,11 +35,21 @@ export function isolatedHomeDirs(
   return {
     HOME: join(isolationRoot, 'home'),
     XDG_CONFIG_HOME: join(isolationRoot, 'xdg', 'config'),
-    XDG_DATA_HOME: join(isolationRoot, 'xdg', 'data'),
     XDG_STATE_HOME: join(isolationRoot, 'xdg', 'state'),
     XDG_CACHE_HOME: join(isolationRoot, 'xdg', 'cache'),
     COPILOT_HOME: join(isolationRoot, 'copilot-home'),
   }
+}
+
+/**
+ * OpenCode's real data dir, taken from the base env only (never `os.homedir()`):
+ * `XDG_DATA_HOME` if set, otherwise `<HOME>/.local/share`. It holds the saved
+ * login (V1 `auth.json`, V2 database) and the session database. Returns
+ * `undefined` when the base has neither variable.
+ */
+function realDataHome(base: NodeJS.ProcessEnv): string | undefined {
+  if (base.XDG_DATA_HOME) return base.XDG_DATA_HOME
+  return base.HOME ? join(base.HOME, '.local', 'share') : undefined
 }
 
 export function buildOpencodeEnv(
@@ -60,57 +67,19 @@ export function buildOpencodeEnv(
     OPENCODE_DISABLE_MODELS_FETCH: 'true',
     OPENCODE_DISABLE_PRUNE: 'true',
   }
+  // Pin the real data dir explicitly: with HOME isolated, OpenCode would
+  // otherwise resolve `~/.local/share` under the fixture and lose its login.
+  // With neither variable in the base there is nothing to pin, so the key stays
+  // unset and OpenCode resolves it from the isolated HOME (an empty data dir,
+  // no saved login). OPENCODE_DB passes through from the base: it belongs with
+  // the data dir.
+  const dataHome = realDataHome(options.base)
+  if (dataHome) env.XDG_DATA_HOME = dataHome
+  else delete env.XDG_DATA_HOME
   // Legacy alias: COPILOT_HOME above already wins, but a leftover real value
-  // must not reach the child. OPENCODE_DB would pin OpenCode's session database
-  // outside the fixture (a relative value is joined onto the data dir).
+  // must not reach the child.
   delete env.COPILOT_CONFIG_DIR
-  delete env.OPENCODE_DB
   const copilotToken = options.base.COPILOT_PAT ?? options.base.GH_TOKEN
   if (copilotToken) env.GH_TOKEN = copilotToken
   return env
-}
-
-/**
- * OpenCode's auth file: `<XDG_DATA_HOME or ~/.local/share>/opencode/auth.json`
- * (`Global.Path.data` joined with `auth.json` in the OpenCode source).
- */
-function opencodeAuthPath(dataHome: string): string {
-  return join(dataHome, 'opencode', 'auth.json')
-}
-
-/**
- * Copy the developer's saved OpenCode login into the isolated data dir, so a
- * local run keeps working after `XDG_DATA_HOME` is redirected. Reads the real
- * file, writes only under `isolationRoot`, never logs contents. Returns whether
- * a file was copied; copies nothing when the real file does not exist.
- */
-export function seedOpencodeAuth(options: {
-  base: NodeJS.ProcessEnv
-  isolationRoot: string
-}): boolean {
-  // Resolved from `base` only, never from `os.homedir()`: a caller that passes
-  // an env without either variable gets "no auth file", not the real home.
-  const realDataHome =
-    options.base.XDG_DATA_HOME ||
-    (options.base.HOME ? join(options.base.HOME, '.local', 'share') : undefined)
-  if (!realDataHome) return false
-  const source = opencodeAuthPath(realDataHome)
-  const target = opencodeAuthPath(
-    isolatedHomeDirs(options.isolationRoot).XDG_DATA_HOME,
-  )
-
-  if (resolve(source) === resolve(target)) {
-    throw new Error('refusing to seed OpenCode auth onto the source path')
-  }
-
-  try {
-    if (!statSync(source).isFile()) return false
-  } catch {
-    return false
-  }
-
-  mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
-  copyFileSync(source, target)
-  chmodSync(target, 0o600)
-  return true
 }

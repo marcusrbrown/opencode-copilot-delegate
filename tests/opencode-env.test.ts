@@ -1,14 +1,4 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { resolveOperatorHome } from '../src/runtime/continuity-checks'
 import { resolveInstancePidFilePath } from '../src/runtime/pid-file'
@@ -18,14 +8,14 @@ import {
   buildOpencodeEnv,
   ISOLATED_HOME_KEYS,
   isolatedHomeDirs,
-  seedOpencodeAuth,
 } from './helpers/opencode-env'
 
 const REAL_HOME = '/home/real-user'
 const ISOLATION_ROOT = '/tmp/copilot-delegate-int-abc'
 
 // A parent env that looks like a developer shell: every root points at the
-// real home, which is what the integration test used to inherit.
+// real home, which is what the integration test used to inherit. All paths are
+// fake; no test reads a real credential or data file.
 const realEnv: NodeJS.ProcessEnv = {
   HOME: REAL_HOME,
   XDG_CONFIG_HOME: `${REAL_HOME}/.config`,
@@ -48,24 +38,14 @@ function build(base: NodeJS.ProcessEnv = realEnv): NodeJS.ProcessEnv {
 }
 
 let restore: (() => void) | undefined
-const tempDirs: string[] = []
-
-function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'opencode-env-test-'))
-  tempDirs.push(dir)
-  return dir
-}
 
 afterEach(() => {
   restore?.()
   restore = undefined
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
 })
 
 describe('buildOpencodeEnv', () => {
-  it('points HOME and every XDG root at the isolation root', () => {
+  it('points HOME, the config, state and cache roots and COPILOT_HOME at the isolation root', () => {
     const env = build()
 
     for (const key of ISOLATED_HOME_KEYS) {
@@ -76,9 +56,12 @@ describe('buildOpencodeEnv', () => {
 
   it('leaves no real-home path in the subprocess env', () => {
     const env = build()
+    // The data dir and OPENCODE_DB are real by design: they hold OpenCode's
+    // saved login and database.
+    const realByDesign = new Set(['PATH', 'XDG_DATA_HOME', 'OPENCODE_DB'])
 
     for (const [key, value] of Object.entries(env)) {
-      if (key === 'PATH') continue
+      if (realByDesign.has(key)) continue
       expect(value ?? '').not.toContain(REAL_HOME)
     }
   })
@@ -89,6 +72,41 @@ describe('buildOpencodeEnv', () => {
     for (const key of ISOLATED_HOME_KEYS) {
       expect(env[key]?.startsWith(`${ISOLATION_ROOT}/`)).toBe(true)
     }
+  })
+
+  it('names the isolated roots explicitly', () => {
+    const env = build()
+
+    expect(env.HOME).toBe(`${ISOLATION_ROOT}/home`)
+    expect(env.XDG_CONFIG_HOME).toBe(`${ISOLATION_ROOT}/xdg/config`)
+    expect(env.XDG_STATE_HOME).toBe(`${ISOLATION_ROOT}/xdg/state`)
+    expect(env.XDG_CACHE_HOME).toBe(`${ISOLATION_ROOT}/xdg/cache`)
+    expect(env.COPILOT_HOME).toBe(`${ISOLATION_ROOT}/copilot-home`)
+  })
+
+  it('keeps OpenCode data dir real: base XDG_DATA_HOME wins', () => {
+    const env = build({ ...realEnv, XDG_DATA_HOME: '/custom/data' })
+
+    expect(env.XDG_DATA_HOME).toBe('/custom/data')
+  })
+
+  it('derives the data dir from the base HOME when XDG_DATA_HOME is unset', () => {
+    const { XDG_DATA_HOME: _unused, ...withoutData } = realEnv
+    const env = build(withoutData)
+
+    expect(env.XDG_DATA_HOME).toBe(`${REAL_HOME}/.local/share`)
+  })
+
+  it('treats an empty base XDG_DATA_HOME as unset', () => {
+    const env = build({ ...realEnv, XDG_DATA_HOME: '' })
+
+    expect(env.XDG_DATA_HOME).toBe(`${REAL_HOME}/.local/share`)
+  })
+
+  it('leaves XDG_DATA_HOME unset when the base has neither it nor HOME', () => {
+    const env = build({ PATH: '/usr/bin' })
+
+    expect('XDG_DATA_HOME' in env).toBe(false)
   })
 
   it('gives each root its own directory', () => {
@@ -118,11 +136,13 @@ describe('buildOpencodeEnv', () => {
     expect(env.COPILOT_HOME).toBe(isolatedHomeDirs(ISOLATION_ROOT).COPILOT_HOME)
   })
 
-  it('drops COPILOT_CONFIG_DIR and OPENCODE_DB from the subprocess env', () => {
-    const env = build()
+  it('drops COPILOT_CONFIG_DIR from the subprocess env', () => {
+    expect('COPILOT_CONFIG_DIR' in build()).toBe(false)
+  })
 
-    expect('COPILOT_CONFIG_DIR' in env).toBe(false)
-    expect('OPENCODE_DB' in env).toBe(false)
+  it('passes OPENCODE_DB through unchanged', () => {
+    expect(build().OPENCODE_DB).toBe(realEnv.OPENCODE_DB)
+    expect('OPENCODE_DB' in build({ PATH: '/usr/bin' })).toBe(false)
   })
 
   it('makes the plugin resolve the Copilot home under the isolation root', () => {
@@ -146,93 +166,5 @@ describe('buildOpencodeEnv', () => {
     expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? '{}')).toEqual({
       plugin: ['file:///repo/dist/index.js'],
     })
-  })
-})
-
-describe('seedOpencodeAuth', () => {
-  const FAKE_AUTH = '{"fake-provider":{"type":"api","key":"not-a-real-key"}}'
-
-  // Both the "real" data dir and the isolation root live in temp dirs, so no
-  // test here can read or write a developer's actual auth.json.
-  function fakeRealAuth(dataHome: string): string {
-    const authPath = join(dataHome, 'opencode', 'auth.json')
-    mkdirSync(join(dataHome, 'opencode'), { recursive: true })
-    writeFileSync(authPath, FAKE_AUTH, { mode: 0o644 })
-    return authPath
-  }
-
-  function isolatedAuthPath(isolationRoot: string): string {
-    return join(
-      isolatedHomeDirs(isolationRoot).XDG_DATA_HOME,
-      'opencode',
-      'auth.json',
-    )
-  }
-
-  it('copies the real auth.json into the isolated data dir with mode 0600', () => {
-    const realData = join(makeTempDir(), 'data')
-    const isolationRoot = makeTempDir()
-    const realAuth = fakeRealAuth(realData)
-
-    const copied = seedOpencodeAuth({
-      base: { XDG_DATA_HOME: realData },
-      isolationRoot,
-    })
-
-    const target = isolatedAuthPath(isolationRoot)
-    expect(copied).toBe(true)
-    expect(readFileSync(target, 'utf8')).toBe(FAKE_AUTH)
-    expect(statSync(target).mode & 0o777).toBe(0o600)
-    // The real file is neither changed nor re-permissioned.
-    expect(readFileSync(realAuth, 'utf8')).toBe(FAKE_AUTH)
-    expect(statSync(realAuth).mode & 0o777).toBe(0o644)
-  })
-
-  it('falls back to <HOME>/.local/share when XDG_DATA_HOME is unset', () => {
-    const fakeHome = makeTempDir()
-    const isolationRoot = makeTempDir()
-    fakeRealAuth(join(fakeHome, '.local', 'share'))
-
-    const copied = seedOpencodeAuth({
-      base: { HOME: fakeHome },
-      isolationRoot,
-    })
-
-    expect(copied).toBe(true)
-    expect(readFileSync(isolatedAuthPath(isolationRoot), 'utf8')).toBe(
-      FAKE_AUTH,
-    )
-  })
-
-  it('creates nothing when the real auth.json does not exist', () => {
-    const realData = join(makeTempDir(), 'data')
-    mkdirSync(realData, { recursive: true })
-    const isolationRoot = makeTempDir()
-
-    const copied = seedOpencodeAuth({
-      base: { XDG_DATA_HOME: realData },
-      isolationRoot,
-    })
-
-    expect(copied).toBe(false)
-    expect(existsSync(isolatedAuthPath(isolationRoot))).toBe(false)
-    expect(
-      existsSync(
-        join(isolatedHomeDirs(isolationRoot).XDG_DATA_HOME, 'opencode'),
-      ),
-    ).toBe(false)
-  })
-
-  it('refuses to copy a file onto itself', () => {
-    const isolationRoot = makeTempDir()
-    const target = fakeRealAuth(isolatedHomeDirs(isolationRoot).XDG_DATA_HOME)
-
-    expect(() =>
-      seedOpencodeAuth({
-        base: { XDG_DATA_HOME: isolatedHomeDirs(isolationRoot).XDG_DATA_HOME },
-        isolationRoot,
-      }),
-    ).toThrow()
-    expect(readFileSync(target, 'utf8')).toBe(FAKE_AUTH)
   })
 })
