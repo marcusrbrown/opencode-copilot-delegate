@@ -21,12 +21,16 @@
 #   HOST_CONTRACT_WORKDIR   parent for scratch dirs (default: $RUNNER_TEMP or
 #                           $TMPDIR). Kept afterwards when HOST_CONTRACT_KEEP=1.
 #   HOST_CONTRACT_TIMEOUT   seconds to wait for the host to load (default 90)
+#   HOST_CONTRACT_SEED_TIMEOUT
+#                           seconds each V1 SDK seeding install may take, before
+#                           the host starts (default 60)
 set -euo pipefail
 
 pin_id="${1:?usage: run-host.sh <pin-id>}"
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 timeout_s="${HOST_CONTRACT_TIMEOUT:-90}"
+seed_timeout_s="${HOST_CONTRACT_SEED_TIMEOUT:-60}"
 
 read -r host package version < <(node "$here/util.mjs" pin "$pin_id")
 
@@ -136,10 +140,12 @@ case "$entry_url" in
   *) die "package entry resolved to an unexpected location: $entry_url" ;;
 esac
 
-port="$(node "$here/util.mjs" port)"
 expect_tools() { node "$here/util.mjs" copilot-tools; }
 
+# The port is picked here, right before the host binds it, so the window for
+# another process to take it stays as small as possible.
 start_host() {
+  port="$(node "$here/util.mjs" port)"
   env -i PATH="$base_path" "${isolated_env[@]}" "$@" "$bin" serve --hostname 127.0.0.1 --port "$port" \
     > "$log" 2>&1 &
   server_pid=$!
@@ -170,15 +176,14 @@ case "$host" in
     # per directory, longer than the load timeout; npm does the same install
     # in seconds. Seed both so the host finds them satisfied. This installs
     # the host's SDK, not the plugin's, so what the check proves is unchanged.
+    # seed-sdk.sh gives each install its own deadline (the readiness timer has
+    # not started yet), prints the directory and install log on failure, and
+    # checks that the directory holds exactly the pinned SDK version.
     say "seeding the host's SDK into its config dirs"
     for config_dir in "$work/config" "$work/xdg/config/opencode"; do
-      mkdir -p "$config_dir"
-      printf '{"dependencies":{"@opencode-ai/plugin":"%s"}}\n' "$version" > "$config_dir/package.json"
-      (
-        cd "$config_dir"
-        NPM_CONFIG_USERCONFIG="$work/npmrc-user" NPM_CONFIG_GLOBALCONFIG="$work/npmrc-global" \
-          npm install --no-audit --no-fund --no-progress --ignore-scripts > "$work/npm-seed.log" 2>&1
-      ) || { cat "$work/npm-seed.log" >&2; die "seeding the host SDK failed"; }
+      NPM_CONFIG_USERCONFIG="$work/npmrc-user" NPM_CONFIG_GLOBALCONFIG="$work/npmrc-global" \
+        "$here/seed-sdk.sh" "$config_dir" "$version" "$seed_timeout_s" "$work/npm-seed-$(basename "$config_dir").log" \
+        || die "seeding the host SDK into $config_dir failed"
     done
     start_host
     v1_tool_ids() {

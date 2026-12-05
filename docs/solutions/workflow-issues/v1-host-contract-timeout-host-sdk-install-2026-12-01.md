@@ -39,6 +39,7 @@ This installs the host's SDK, not the plugin's. The assertions are the same: exa
 ## Prevention
 - When a V1 leg times out waiting for the plugin, run the host with `--print-logs --log-level DEBUG` first. A long gap before `loading plugin path=` means the host's own installs, not the plugin.
 - Keep the seeding when adding a V1 pin, and seed every config directory the host logs a `loading` line for.
+- Seeding runs in `tests/host-contract/seed-sdk.sh`, before the readiness timer starts, so it has its own deadline (`HOST_CONTRACT_SEED_TIMEOUT`, default 60 s). On a stall or failure it prints the config directory and the install log, and it checks that the directory holds exactly the pinned SDK version, so a skipped seed cannot pass just because the host installed quickly. `tests/host-contract-seed.test.ts` covers each case with a fake `npm`.
 - A V2 leg does not need it: V2 pins load in under a minute without seeding.
 
 ## References
