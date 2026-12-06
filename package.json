@@ -61,7 +61,7 @@
     "solid-js": ">=1.9.10"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.9",
+    "@biomejs/biome": "2.6.10",
     "@changesets/cli": "2.31.1",
     "@opencode-ai/plugin": "1.19.6",
     "@opencode/plugin": "2.4.4",
