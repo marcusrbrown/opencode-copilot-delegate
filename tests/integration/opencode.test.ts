@@ -14,8 +14,13 @@ import { buildOpencodeEnv, isolatedHomeDirs } from '../helpers/opencode-env'
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..')
 const PLUGIN_DIST = join(REPO_ROOT, 'dist', 'index.js')
 
+// Gate on a successful trivial invocation, not PATH presence: a version-manager
+// shim can resolve on PATH and still fail on every run.
 const OPENCODE_AVAILABLE = (() => {
-  const r = spawnSync('which', ['opencode'])
+  const r = spawnSync('opencode', ['--version'], {
+    stdio: 'ignore',
+    timeout: 15_000,
+  })
   return r.status === 0
 })()
 
