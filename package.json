@@ -64,7 +64,7 @@
     "@biomejs/biome": "2.6.10",
     "@changesets/cli": "2.31.1",
     "@opencode-ai/plugin": "1.19.6",
-    "@opencode/plugin": "2.4.4",
+    "@opencode/plugin": "2.4.5",
     "@opentui/core": "0.8.4",
     "@opentui/solid": "0.8.4",
     "@types/babel__core": "7.20.5",
