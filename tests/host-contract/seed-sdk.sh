@@ -20,6 +20,14 @@ timeout_s="${3:?usage: seed-sdk.sh <config-dir> <sdk-version> <timeout-seconds> 
 log="${4:?usage: seed-sdk.sh <config-dir> <sdk-version> <timeout-seconds> <log-file>}"
 here="$(cd "$(dirname "$0")" && pwd)"
 
+# Reject a bad deadline before anything starts: Bash reads "08" as invalid
+# octal and "60s" is not a number, and either would abort the arithmetic below
+# after npm is already running, leaving the install behind.
+if ! [[ "$timeout_s" =~ ^[1-9][0-9]*$ ]]; then
+  echo "seed-sdk: timeout must be a positive decimal integer of seconds, got '$timeout_s'" >&2
+  exit 2
+fi
+
 fail() {
   echo "seed-sdk: $*" >&2
   if [ -s "$log" ]; then

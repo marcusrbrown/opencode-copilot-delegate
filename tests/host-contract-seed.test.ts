@@ -42,7 +42,7 @@ function installSdk(version: string): string {
   ].join('\n')
 }
 
-function seed(bin: string, timeoutSeconds: number) {
+function seed(bin: string, timeoutSeconds: number | string) {
   const configDir = join(root, 'config')
   const logFile = join(root, 'npm-seed.log')
   const result = spawnSync(
@@ -92,6 +92,21 @@ describe('host-contract seed-sdk.sh', () => {
     expect(result.stderr).toContain(`npm install in ${result.configDir} failed`)
     expect(result.stderr).toContain('registry unreachable')
   })
+
+  it.each(['08', '60s', '0', '-5', '1.5'])(
+    'should reject the timeout %p before npm starts',
+    (timeout) => {
+      const marker = join(root, 'npm-ran')
+      const bin = fakeNpmBin(`touch '${marker}'\n${installSdk(sdkVersion)}`)
+
+      const result = seed(bin, timeout)
+
+      expect(result.status).not.toBe(0)
+      expect(result.stderr).toContain('positive decimal integer')
+      expect(existsSync(marker)).toBe(false)
+      expect(existsSync(result.configDir)).toBe(false)
+    },
+  )
 
   it('should stop a stalled install at its own deadline and report the config dir and log', () => {
     // exec, so the process the script kills is the one that is stalled.
