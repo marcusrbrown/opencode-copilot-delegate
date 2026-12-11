@@ -37,6 +37,32 @@ fail() {
   exit 1
 }
 
+npm_pid=""
+
+# Stops the install and waits for it: TERM first, KILL only if npm ignores it
+# for 5 seconds. Shared by the deadline and by an INT/TERM sent to this helper,
+# so neither leaves npm running.
+stop_npm() {
+  [ -n "$npm_pid" ] || return 0
+  for sig in TERM KILL; do
+    kill "-$sig" "$npm_pid" 2>/dev/null || break
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      kill -0 "$npm_pid" 2>/dev/null || break 2
+      sleep 0.5
+    done
+  done
+  wait "$npm_pid" 2>/dev/null || true
+}
+
+# Exit with the conventional 128+signal status so the caller sees the interruption.
+on_signal() {
+  trap - INT TERM
+  stop_npm
+  exit "$1"
+}
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+
 mkdir -p "$dir"
 printf '{"dependencies":{"@opencode-ai/plugin":"%s"}}\n' "$version" > "$dir/package.json"
 
@@ -46,15 +72,7 @@ npm_pid=$!
 deadline=$((SECONDS + timeout_s))
 while kill -0 "$npm_pid" 2>/dev/null; do
   if [ "$SECONDS" -ge "$deadline" ]; then
-    # TERM first; KILL only if npm ignores it.
-    for sig in TERM KILL; do
-      kill "-$sig" "$npm_pid" 2>/dev/null || break
-      for _ in 1 2 3 4 5 6 7 8 9 10; do
-        kill -0 "$npm_pid" 2>/dev/null || break 2
-        sleep 0.5
-      done
-    done
-    wait "$npm_pid" 2>/dev/null || true
+    stop_npm
     fail "npm install in $dir did not finish within ${timeout_s}s"
   fi
   sleep 1

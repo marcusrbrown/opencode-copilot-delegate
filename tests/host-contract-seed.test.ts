@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
@@ -33,6 +33,31 @@ function fakeNpmBin(body: string): string {
   writeFileSync(join(bin, 'npm'), `#!/usr/bin/env bash\n${body}\n`)
   chmodSync(join(bin, 'npm'), 0o755)
   return bin
+}
+
+function readPid(pidFile: string): number {
+  return Number.parseInt(readFileSync(pidFile, 'utf8').trim(), 10)
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// Polls a condition on the event loop; bounded so a broken fixture fails the test.
+async function waitFor(
+  condition: () => boolean,
+  attempts = 400,
+): Promise<void> {
+  for (let i = 0; i < attempts; i++) {
+    if (condition()) return
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw new Error('condition not met')
 }
 
 function installSdk(version: string): string {
@@ -110,7 +135,10 @@ describe('host-contract seed-sdk.sh', () => {
 
   it('should stop a stalled install at its own deadline and report the config dir and log', () => {
     // exec, so the process the script kills is the one that is stalled.
-    const bin = fakeNpmBin('echo "fetching packument"\nexec sleep 60')
+    const pidFile = join(root, 'npm.pid')
+    const bin = fakeNpmBin(
+      `echo $$ > '${pidFile}'\necho "fetching packument"\nexec sleep 60`,
+    )
 
     const result = seed(bin, 1)
 
@@ -121,5 +149,44 @@ describe('host-contract seed-sdk.sh', () => {
     expect(result.stderr).toContain(result.logFile)
     expect(result.stderr).toContain('fetching packument')
     expect(existsSync(join(result.configDir, 'node_modules'))).toBe(false)
+    expect(isAlive(readPid(pidFile))).toBe(false)
   })
+
+  it('should stop a TERM-resistant install and keep the interruption status when the helper gets TERM', async () => {
+    // An ignored signal survives exec, so the stalled sleep ignores TERM and
+    // only the KILL escalation can end it.
+    const pidFile = join(root, 'npm.pid')
+    const bin = fakeNpmBin(
+      `trap '' TERM\necho $$ > '${pidFile}'\nexec sleep 60`,
+    )
+    const configDir = join(root, 'config')
+    const child = spawn(
+      'bash',
+      [seedScript, configDir, sdkVersion, '600', join(root, 'npm-seed.log')],
+      { env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` } },
+    )
+    const closed = new Promise<number | null>((resolve) => {
+      child.on('close', (code) => resolve(code))
+    })
+
+    let npmPid = 0
+    try {
+      await waitFor(
+        () => existsSync(pidFile) && readFileSync(pidFile, 'utf8') !== '',
+      )
+      npmPid = readPid(pidFile)
+      expect(isAlive(npmPid)).toBe(true)
+
+      child.kill('SIGTERM')
+
+      expect(await closed).toBe(143)
+      expect(isAlive(npmPid)).toBe(false)
+    } finally {
+      // Independent watchdog: never leave the stalled fixture behind.
+      child.kill('SIGKILL')
+      if (npmPid > 0 && isAlive(npmPid)) {
+        process.kill(npmPid, 'SIGKILL')
+      }
+    }
+  }, 30_000)
 })
