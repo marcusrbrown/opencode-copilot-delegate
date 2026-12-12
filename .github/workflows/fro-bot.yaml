@@ -49,6 +49,7 @@ concurrency:
       || github.run_id
     }}
   cancel-in-progress: false
+  queue: max
 
 env:
   PR_REVIEW_PROMPT: |
