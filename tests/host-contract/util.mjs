@@ -39,6 +39,18 @@ const commands = {
     server.close()
   },
 
+  // package-version <package.json>: print its "version"; exit 1 when the file
+  // is missing or has none.
+  'package-version'() {
+    try {
+      const { version } = JSON.parse(readFileSync(args[0], 'utf8'))
+      if (typeof version !== 'string') process.exit(1)
+      console.log(version)
+    } catch {
+      process.exit(1)
+    }
+  },
+
   // copilot-tools: stdin is a JSON array of tool ids (V1) or of copilot ids
   // (V2 observer file); exit 0 only when exactly the four copilot_* tools
   // are present.
