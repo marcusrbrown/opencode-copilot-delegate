@@ -60,14 +60,28 @@ on_signal() {
   stop_npm
   exit "$1"
 }
-trap 'on_signal 130' INT
-trap 'on_signal 143' TERM
+
+# Until npm is launched and its PID is recorded, an INT/TERM only records the
+# status. Acting on it earlier could run the trap after the background launch
+# but before `npm_pid=$!`, when stop_npm has no PID and would leave npm behind.
+pending_signal=""
+trap 'pending_signal=130' INT
+trap 'pending_signal=143' TERM
 
 mkdir -p "$dir"
 printf '{"dependencies":{"@opencode-ai/plugin":"%s"}}\n' "$version" > "$dir/package.json"
 
+# A signal that arrived before launch must not start the install at all.
+[ -z "$pending_signal" ] || exit "$pending_signal"
+
 (cd "$dir" && exec npm install --no-audit --no-fund --no-progress --ignore-scripts) > "$log" 2>&1 &
 npm_pid=$!
+
+# From here on the PID is known: act on a signal that arrived during launch,
+# and handle later ones directly.
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+[ -z "$pending_signal" ] || on_signal "$pending_signal"
 
 deadline=$((SECONDS + timeout_s))
 while kill -0 "$npm_pid" 2>/dev/null; do

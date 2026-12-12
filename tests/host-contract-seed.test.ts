@@ -179,7 +179,15 @@ describe('host-contract seed-sdk.sh', () => {
 
       child.kill('SIGTERM')
 
-      expect(await closed).toBe(143)
+      // Bounded: a helper that never exits fails here and reaches the cleanup
+      // below instead of holding the test until its own timeout.
+      const status = await Promise.race([
+        closed,
+        new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error('helper did not exit')), 15_000)
+        }),
+      ])
+      expect(status).toBe(143)
       expect(isAlive(npmPid)).toBe(false)
     } finally {
       // Independent watchdog: never leave the stalled fixture behind.
@@ -189,4 +197,37 @@ describe('host-contract seed-sdk.sh', () => {
       }
     }
   }, 30_000)
+
+  it('should keep the interruption status and never start npm when TERM arrives before launch', () => {
+    // A fake mkdir signals the helper (its parent) and then really creates the
+    // directory, so the signal lands deterministically before npm is launched.
+    const marker = join(root, 'npm-ran')
+    const bin = fakeNpmBin(`touch '${marker}'\n${installSdk(sdkVersion)}`)
+    writeFileSync(
+      join(bin, 'mkdir'),
+      '#!/usr/bin/env bash\nkill -TERM "$PPID"\nexec /bin/mkdir "$@"\n',
+    )
+    chmodSync(join(bin, 'mkdir'), 0o755)
+
+    const result = seed(bin, 30)
+
+    expect(result.status).toBe(143)
+    expect(existsSync(marker)).toBe(false)
+  })
+
+  it('should stop npm and keep the interruption status when TERM arrives right after launch', () => {
+    // The fake npm signals the helper (its parent) as soon as it starts. The
+    // helper may handle that before or after it records npm's PID; either way
+    // npm must be gone when the helper exits. The window between the two is
+    // not reproducible on demand, so this pins the outcome, not the ordering.
+    const pidFile = join(root, 'npm.pid')
+    const bin = fakeNpmBin(
+      `echo $$ > '${pidFile}'\nkill -TERM "$PPID"\nexec sleep 60`,
+    )
+
+    const result = seed(bin, 30)
+
+    expect(result.status).toBe(143)
+    expect(isAlive(readPid(pidFile))).toBe(false)
+  })
 })
