@@ -853,13 +853,15 @@ jobs:
           # bun.lock (verified by the zod security PR #556).
           brokered-push-extra-paths: tests
           # Model by kind of work: review of pull requests, or the daily pass and
-          # dispatched prompts. Each falls back to FRO_BOT_MODEL when its
-          # variable is unset, as do comment- and issue-triggered runs.
+          # dispatched prompts. The three tier conditions are mutually exclusive
+          # and each falls back to FRO_BOT_MODEL inside its own condition, so an
+          # unset tier variable never passes the choice to another tier. Comment-
+          # and issue-triggered runs (every other event) use FRO_BOT_MODEL.
           model: >-
             ${{
-              (github.event_name == 'pull_request' && vars.FRO_BOT_MODEL_REVIEW)
-              || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.FRO_BOT_MODEL_AUTOHEAL)
-              || vars.FRO_BOT_MODEL
+              (github.event_name == 'pull_request' && (vars.FRO_BOT_MODEL_REVIEW || vars.FRO_BOT_MODEL))
+              || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (vars.FRO_BOT_MODEL_AUTOHEAL || vars.FRO_BOT_MODEL))
+              || ((github.event_name != 'pull_request' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch') && vars.FRO_BOT_MODEL)
             }}
           # The daily pass must deliver fixes as branches + PRs. Under the
           # default (`auto` -> working-dir) its edits stay in the runner's
