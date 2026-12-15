@@ -16,9 +16,7 @@ const stderrLog: LogSink = (level, message) => {
 }
 
 type SyntheticDelivery =
-  | { resume: false }
-  | { delivery: 'queue' }
-  | { delivery: 'steer' }
+  { resume: false } | { delivery: 'queue' } | { delivery: 'steer' }
 
 /**
  * Map a completion mode to `session.synthetic` arguments (plan, Key

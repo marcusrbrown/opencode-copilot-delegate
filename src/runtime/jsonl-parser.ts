@@ -8,12 +8,7 @@
 
 /** Normalized event types relevant to the output envelope. */
 export type ParsedEventType =
-  | 'message'
-  | 'tool_use'
-  | 'tool_result'
-  | 'usage'
-  | 'error'
-  | 'unknown'
+  'message' | 'tool_use' | 'tool_result' | 'usage' | 'error' | 'unknown'
 
 /** A parsed and normalized JSONL event. */
 export type ParsedEvent = {
