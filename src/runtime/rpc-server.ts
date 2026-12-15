@@ -259,12 +259,10 @@ export function getTcpServerPort(address: AddressInfo | string | null): number {
 }
 
 type BodyParseResult =
-  | { ok: true; body: unknown }
-  | { ok: false; status: number; error: string }
+  { ok: true; body: unknown } | { ok: false; status: number; error: string }
 
 type ValidatedBodyParseResult<T> =
-  | { ok: true; body: T }
-  | { ok: false; status: number; error: string }
+  { ok: true; body: T } | { ok: false; status: number; error: string }
 
 function parseJsonBody(request: IncomingMessage): Promise<BodyParseResult> {
   return new Promise((resolve) => {

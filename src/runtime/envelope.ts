@@ -11,11 +11,7 @@ import type { TaskOrigin } from './task-registry'
 
 /** Status of a delegated Copilot task. */
 export type TaskStatus =
-  | 'running'
-  | 'cancelling'
-  | 'complete'
-  | 'failed'
-  | 'cancelled'
+  'running' | 'cancelling' | 'complete' | 'failed' | 'cancelled'
 
 /** Summary of a single tool call made during the Copilot session. */
 export type ToolCallSummary = {
