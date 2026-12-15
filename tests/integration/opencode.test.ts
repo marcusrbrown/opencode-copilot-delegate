@@ -10,6 +10,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { buildOpencodeEnv, isolatedHomeDirs } from '../helpers/opencode-env'
+import { parseToolCalls, parseToolOutput } from '../helpers/opencode-events'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..')
 const PLUGIN_DIST = join(REPO_ROOT, 'dist', 'index.js')
@@ -78,6 +79,9 @@ interface RunOptions {
  *     V2 database). Runs write their OpenCode sessions there. `OPENCODE_DB` passes through.
  *   - `OPENCODE_CONFIG_CONTENT` declares this repo's built `dist/index.js` as a
  *     `file://` plugin so the three tools under test are registered in the test session.
+ *   - The run uses `--format json`, so stdout is a JSONL event stream. Assert on its
+ *     `tool_use` events (see `parseToolCalls`), which the host writes, and not on the
+ *     model's prose, which can say anything without the tool ever being called.
  *   - `OPENCODE_DISABLE_*` flags cut out first-boot work paths irrelevant to these tests
  *     (LSP downloads, model registry refresh, prune, autoupdate).
  *
@@ -103,7 +107,7 @@ function runOpencode(prompt: string, options: RunOptions): OpencodeResult {
   // clock is roughly `TEST_TIMEOUT_MS * scenario_count`.
   const result = spawnSync(
     'opencode',
-    ['run', '--model', OPENCODE_TEST_MODEL, prompt],
+    ['run', '--format', 'json', '--model', OPENCODE_TEST_MODEL, prompt],
     {
       cwd: options.cwd,
       env,
@@ -180,7 +184,15 @@ describe.skipIf(!OPENCODE_AVAILABLE)('opencode integration', () => {
           },
         )
         assertOk(result)
-        expect(result.stdout).toMatch(/cpl_[0-9a-f-]+/)
+        // The tool result is host-written evidence; a task_id the model
+        // invented in prose would not be in a completed copilot_delegate call.
+        const call = parseToolCalls(result.stdout).find(
+          (c) => c.tool === 'copilot_delegate' && c.status === 'completed',
+        )
+        expect(call).toBeDefined()
+        expect(call && parseToolOutput(call)?.task_id).toMatch(
+          /^cpl_[0-9a-f-]+$/,
+        )
       },
       TEST_TIMEOUT_MS,
     )
@@ -198,7 +210,20 @@ describe.skipIf(!OPENCODE_AVAILABLE)('opencode integration', () => {
           },
         )
         assertOk(result)
-        expect(result.stdout.toLowerCase()).toContain('unknown')
+        // Assert the tool result, not the model's paraphrase: the call must
+        // have reached copilot_output with the made-up id and returned
+        // `status: 'unknown'` (src/tools/output.ts).
+        const call = parseToolCalls(result.stdout).find(
+          (c) =>
+            c.tool === 'copilot_output' &&
+            c.status === 'completed' &&
+            c.input.task_id === 'cpl_does_not_exist',
+        )
+        expect(call).toBeDefined()
+        expect(call && parseToolOutput(call)).toMatchObject({
+          task_id: 'cpl_does_not_exist',
+          status: 'unknown',
+        })
       },
       TEST_TIMEOUT_MS,
     )
@@ -217,12 +242,16 @@ describe.skipIf(!OPENCODE_AVAILABLE)('opencode integration', () => {
           },
         )
         assertOk(result)
-        // Require both the keyword "cancel" and the literal "true" to appear so
-        // a chatty model that volunteers the word "true" without actually
-        // calling the cancel tool can't pass.
-        const out = result.stdout.toLowerCase()
-        expect(out).toMatch(/cancel(led|ed)/)
-        expect(out).toContain('true')
+        // Assert the cancel tool's own result (src/tools/cancel.ts), not keywords
+        // in the prose.
+        const call = parseToolCalls(result.stdout).find(
+          (c) => c.tool === 'copilot_cancel' && c.status === 'completed',
+        )
+        expect(call).toBeDefined()
+        expect(call && parseToolOutput(call)).toMatchObject({
+          cancelled: true,
+          was_running: true,
+        })
       },
       TEST_TIMEOUT_MS,
     )
