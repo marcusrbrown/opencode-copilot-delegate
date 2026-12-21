@@ -63,10 +63,16 @@ src/
 tests/
 ├── *.test.ts             # Unit tests, roughly one per src module (parser, envelope, subprocess, discovery, notify, RPC, reaper, tools, package exports, ...)
 ├── integration/          # Integration tests against the built plugin + a real `opencode` CLI (skipped when absent)
+├── helpers/child.ts      # `asChildProcess`: the single `ChildProcess` cast for registry and process-core test stubs
+├── helpers/opencode-env.ts    # `buildOpencodeEnv`: HOME/XDG/`COPILOT_HOME` isolation for the `opencode run` integration subprocess
+├── helpers/opencode-events.ts # Reads tool calls out of `opencode run --format json` stdout for the integration assertions
 ├── helpers/env.ts        # `overrideEnv`/`setEnv`: restore env by deleting originally-unset keys (never assign `undefined`)
 ├── host-contract/        # `run-host.sh <pin>` + `drive.mjs`: packed-plugin load and delegate checks against real hosts (CI `Host contract matrix`)
 └── fixtures/             # Test inputs: JSONL captures (PII-scrubbed Copilot CLI output), agent .md fixtures, README with provenance
 src/tui/__tests__/        # TUI tests (components, RPC client, plugin entrypoint)
+scripts/
+├── build.ts              # Bundles the server and TUI entrypoints (Solid transform for the TUI); host packages stay external
+└── opencode-host-pins.json # OpenCode host versions the CI `Host contract matrix` installs (Renovate bumps the `-current` pins)
 docs/
 ├── brainstorms/          # Requirements documents from brainstorming sessions
 ├── ideation/             # Improvement ideation write-ups
