@@ -22,6 +22,15 @@ import {
 
 const tempDirs: string[] = []
 
+function probePid1RaisesEperm(): boolean {
+  try {
+    process.kill(1, 0)
+    return false
+  } catch (e) {
+    return isErrnoException(e) && e.code === 'EPERM'
+  }
+}
+
 function makeTempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'orphan-reaper-test-'))
   tempDirs.push(dir)
@@ -736,24 +745,20 @@ describe('orphan-reaper', () => {
       expect(defaultIsPluginAlive(99999)).toBe(false)
     })
 
-    it('should return true for a system PID owned by another user (EPERM-as-alive)', () => {
-      // PID 1 (init/launchd) is owned by root. Calling process.kill(1, 0)
-      // from a non-root user throws EPERM, which defaultIsPluginAlive
-      // interprets as "alive but unsignaled" and returns true. This
-      // exercises the EPERM branch directly without injected mocks.
-      //
-      // Skip when this environment does not surface EPERM for PID 1 (root,
-      // Windows, or any platform where the probe behaves differently).
-      let preflightThrewEperm = false
-      try {
-        process.kill(1, 0)
-      } catch (e) {
-        preflightThrewEperm = isErrnoException(e) && e.code === 'EPERM'
-      }
-      if (!preflightThrewEperm) return
-
-      expect(defaultIsPluginAlive(1)).toBe(true)
-    })
+    // PID 1 (init/launchd) is owned by root. Calling process.kill(1, 0)
+    // from a non-root user throws EPERM, which defaultIsPluginAlive
+    // interprets as "alive but unsignaled" and returns true. This
+    // exercises the EPERM branch directly without injected mocks.
+    //
+    // The probe runs when the file is collected, so an environment that does
+    // not surface EPERM for PID 1 (root, containers, Windows) reports the
+    // test as skipped instead of passing with nothing asserted.
+    it.skipIf(!probePid1RaisesEperm())(
+      'should return true for a system PID owned by another user (EPERM-as-alive)',
+      () => {
+        expect(defaultIsPluginAlive(1)).toBe(true)
+      },
+    )
   })
 
   describe('getPidIdentity', () => {
