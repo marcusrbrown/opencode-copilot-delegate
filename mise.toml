@@ -1,4 +1,4 @@
 [tools]
 bun = "1.5.0"
 "npm:opencode-ai" = "1.19.6"
-"npm:@github/copilot" = "1.0.128"
+"npm:@github/copilot" = "1.0.129"

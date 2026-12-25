@@ -68,11 +68,11 @@
     "@opentui/core": "0.8.4",
     "@opentui/solid": "0.8.4",
     "@types/babel__core": "7.20.5",
-    "@types/bun": "1.4.5",
+    "@types/bun": "1.5.0",
     "@types/node": "26.6.12",
-    "rimraf": "6.1.5",
+    "rimraf": "6.1.6",
     "solid-js": "1.9.21",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "scripts": {
     "clean": "rimraf dist",
