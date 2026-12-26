@@ -63,10 +63,16 @@ src/
 tests/
 ├── *.test.ts             # Unit tests, roughly one per src module (parser, envelope, subprocess, discovery, notify, RPC, reaper, tools, package exports, ...)
 ├── integration/          # Integration tests against the built plugin + a real `opencode` CLI (skipped when absent)
+├── helpers/child.ts      # `asChildProcess`: the single `ChildProcess` cast for registry and process-core test stubs
+├── helpers/opencode-env.ts    # `buildOpencodeEnv`: HOME/XDG/`COPILOT_HOME` isolation for the `opencode run` integration subprocess
+├── helpers/opencode-events.ts # Reads tool calls out of `opencode run --format json` stdout for the integration assertions
 ├── helpers/env.ts        # `overrideEnv`/`setEnv`: restore env by deleting originally-unset keys (never assign `undefined`)
 ├── host-contract/        # `run-host.sh <pin>` + `drive.mjs`: packed-plugin load and delegate checks against real hosts (CI `Host contract matrix`)
 └── fixtures/             # Test inputs: JSONL captures (PII-scrubbed Copilot CLI output), agent .md fixtures, README with provenance
 src/tui/__tests__/        # TUI tests (components, RPC client, plugin entrypoint)
+scripts/
+├── build.ts              # Bundles the server and TUI entrypoints (Solid transform for the TUI); host packages stay external
+└── opencode-host-pins.json # OpenCode host versions the CI `Host contract matrix` installs (Renovate bumps the `-current` pins)
 docs/
 ├── brainstorms/          # Requirements documents from brainstorming sessions
 ├── ideation/             # Improvement ideation write-ups
@@ -118,6 +124,7 @@ Run `bun run lint` to check, `bun run fix` to auto-fix.
 - Subprocess tests use a fake `copilot` shell script that emits JSONL
 - No mocking libraries — use plain functions and temp dirs
 - Tests must be deterministic: no wall-clock timing assertions, use injected timestamps
+- Typecheck: `bun run typecheck` runs `tsc -p tsconfig.check.json`, which covers `src/` plus the top-level `scripts/` and `tests/` directories. `tsconfig.json` drives the build's declaration emit and covers `src/` only, including the TUI tests in `src/tui/__tests__/`. A type error in top-level `scripts/` or `tests/` therefore fails `typecheck` and not `build`; one in `src/` (TUI tests included) fails both
 - Process-wide state lives on `globalThis` (process core, hook guards, registry), so tests that touch it reset it in both `beforeEach` and `afterEach`; bun's file order differs between machines
 - Gates: `bun run test:unit` and `bun run test:tui` both run in CI. The `Host contract matrix` CI check (`tests/host-contract/run-host.sh <pin>`, pins in `scripts/opencode-host-pins.json`) installs the packed plugin next to each real host (V1 floor, V1 current, V2 floor, V2 current) and needs no model; run it locally for host-contract changes
 

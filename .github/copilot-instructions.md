@@ -31,7 +31,7 @@ Run all five before considering work complete. `test:unit` and `test:tui` are th
 ```bash
 bun run test:unit # Unit tests (tests/*.test.ts)
 bun run test:tui  # TUI tests (src/tui/__tests__, OpenTUI Solid preload)
-bun run typecheck # tsc --noEmit (strict)
+bun run typecheck # tsc -p tsconfig.check.json (strict; src, scripts and tests)
 bun run lint      # biome check .
 bun run build     # Bundle + declaration emit
 ```
