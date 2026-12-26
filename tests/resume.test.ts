@@ -1412,7 +1412,7 @@ exit 1
     expect(existsSync(capturePath)).toBe(false)
   })
 
-  it('returns a distinct error, not a mismatch, when config_dir cannot be resolved', async () => {
+  it('returns the mismatch error, without errno detail, when config_dir cannot be resolved', async () => {
     const cwd = makeCwd()
     const { capturePath } = makeEnvCaptureBin(cwd)
     const operatorHome = makeHome()
@@ -1425,7 +1425,10 @@ exit 1
       config_dir: loop,
     })
 
-    expect(result.error).toBe('Could not resolve config_dir (ELOOP)')
+    expect(result.error).toContain(
+      "config_dir is not the operator's Copilot home",
+    )
+    expect(result.error).not.toContain('ELOOP')
     expect(existsSync(capturePath)).toBe(false)
   })
 })
