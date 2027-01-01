@@ -27,7 +27,7 @@
       "id": "v2-current",
       "host": "v2",
       "package": "@opencode/cli",
-      "version": "2.6.7"
+      "version": "2.7.0"
     }
   ]
 }
