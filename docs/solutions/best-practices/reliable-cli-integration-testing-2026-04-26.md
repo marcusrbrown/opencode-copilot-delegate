@@ -36,7 +36,7 @@ For integration tests of an OpenCode plugin:
 - **Isolation**: isolate `OPENCODE_CONFIG_DIR` together with `HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` and `COPILOT_HOME`, each pointed at a per-run temp dir. The plugin writes state under `XDG_STATE_HOME` (the orphan PID files) and cache under `XDG_CACHE_HOME` (the RPC port files), and Bun's `os.homedir()` ignores an in-process `HOME` change, so an unset or inherited root resolves to the real user dirs. `COPILOT_HOME` takes precedence over the legacy `COPILOT_CONFIG_DIR` and `~/.copilot` in `resolveOperatorHome`, so the Copilot session store stays in the fixture; drop `COPILOT_CONFIG_DIR` from the child env as well. The Copilot CLI's stored login is not visible under an isolated `COPILOT_HOME`, so the suite requires `COPILOT_PAT` or `GH_TOKEN` and forwards it as `GH_TOKEN`. OpenCode's data dir is left as the real one: pin `XDG_DATA_HOME` to the parent's value (or `<HOME>/.local/share`) before isolating `HOME`, so the host keeps its saved login (V1 `auth.json` or the V2 database). Runs write their OpenCode sessions there, and `OPENCODE_DB` passes through unchanged. `OPENCODE_CONFIG_DIR=<empty temp dir>` skips the user's `~/.config/opencode/opencode.json` (which is what was loading Magic Context / OMO). `OPENCODE_CONFIG_CONTENT` registers `dist/index.js` as a plugin via a `file://` URL. `buildOpencodeEnv` in `tests/helpers/opencode-env.ts` builds this env, and `tests/opencode-env.test.ts` asserts it against fake paths. For manual live checks against a real host, also run under `env -i` from a scratch project outside the checkout; see `../workflow-issues/isolate-opencode-live-check-rig-outside-checkout-2026-11-21.md`.
 - **ENOBUFS guardrail**: do not leave `--print-logs` on inside test commands. `spawnSync`'s default 1 MB stdout/stderr buffer overflows fast under DEBUG logging and the OS kills the process with `ENOBUFS` / `SIGTERM`. If you need logs temporarily for debugging, bump `maxBuffer` to ~50 MB. See the sibling learning [Diagnosing OpenCode failures with debug logs](../developer-experience/opencode-debug-diagnostics-2026-04-26.md) for the recipe.
 - **Auth forwarding**: pass `COPILOT_PAT` (or `GH_TOKEN`) via the `env` option on `spawnSync` rather than mutating `process.env`. Mutating the parent process leaks state across tests.
-- **Assertion shape**: regex on `result.stdout` works for the simple case but is vulnerable to LLM-text false positives. Future improvement: parse `opencode run --format json` event stream for actual tool-invocation parts. Tracked separately.
+- **Assertion shape**: run `opencode run --format json`, so stdout is a JSONL event stream, and assert on the `tool_use` events the host writes (`parseToolCalls` and `parseToolOutput` in `tests/helpers/opencode-events.ts`), not on the model's prose. A regex over prose is vulnerable to LLM-text false positives: the model can say "cancelled true" without the tool ever being called.
 
 ## Why This Matters
 
@@ -88,7 +88,7 @@ export function runOpencode(args: RunArgs): SpawnSyncReturns<string> {
   // copilotPat is forwarded as GH_TOKEN — see auth precedence in README
   // (COPILOT_GITHUB_TOKEN > GH_TOKEN > GITHUB_TOKEN > ~/.copilot/auth).
   if (args.copilotPat) env.GH_TOKEN = args.copilotPat
-  return spawnSync('opencode', ['run', '--model', model, args.prompt], {
+  return spawnSync('opencode', ['run', '--format', 'json', '--model', model, args.prompt], {
     env,
     encoding: 'utf8',
     timeout: 60_000,
@@ -135,22 +135,27 @@ expect(result.stdout).toMatch(/PONG/)
 
 ### Cancel-running test (avoiding LLM false positives)
 
-The cancel test asks the LLM to delegate then cancel in a single prompt. To avoid false positives where chatty LLM prose contains the word "cancelled" or "true" without the tool actually running, assert on **both**:
+The cancel test asks the LLM to delegate then cancel in a single prompt. Chatty LLM prose can contain the word "cancelled" or "true" without the tool actually running, so the test asserts on the cancel tool's own completed call in the event stream (`tests/integration/opencode.test.ts`):
 
 ```ts
-const result = runOpencode({
-  prompt:
-    'Use copilot_delegate to start a task that runs "sleep 30 && echo done", then immediately use copilot_cancel ' +
-    'on the returned task_id. After cancellation, confirm by stating exactly: cancelled true',
-  pluginUrl: `file://${distPath}/index.js`,
-  copilotPat: process.env.COPILOT_PAT,
-})
+const result = runOpencode(
+  'First call copilot_delegate with prompt "wait 30 seconds then say done". ' +
+    'Then immediately call copilot_cancel with the task_id you just received. ' +
+    'Tell me the value of the cancelled field in the cancel response.',
+  { cwd, configDir, isolationRoot },
+)
 assertOk(result)
-expect(result.stdout).toMatch(/cancel(led|ed)/i)
-expect(result.stdout).toMatch(/\btrue\b/)
+const call = parseToolCalls(result.stdout).find(
+  (c) => c.tool === 'copilot_cancel' && c.status === 'completed',
+)
+expect(call).toBeDefined()
+expect(call && parseToolOutput(call)).toMatchObject({
+  cancelled: true,
+  was_running: true,
+})
 ```
 
-The `\btrue\b` boundary requires `true` as a standalone token, not embedded in prose like "the truest test of …".
+The result string is written by the host from the tool's return value, so a model that only claims it cancelled cannot satisfy the assertion.
 
 ## Related
 
